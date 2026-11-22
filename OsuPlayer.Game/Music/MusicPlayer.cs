@@ -716,6 +716,47 @@ namespace OsuPlayer.Game.Music
                 songs => $"，{songs.Count} 首");
         }
 
+        public Task<IReadOnlyList<RankInfo>> GetRankingsAsync()
+        {
+            if (ActivePlatform.Value == MusicPlatform.NetEase)
+                return AppLog.Player.TimeAsync("获取网易云排行榜",
+                    () => netease.GetToplistsAsync(),
+                    ranks => $"，{ranks.Count} 个榜单");
+
+            return AppLog.Player.TimeAsync("获取酷狗排行榜",
+                () => mapAsync(() => api.GetRankListAsync(), KuGouMapper.Ranks),
+                ranks => $"，{ranks.Count} 个榜单");
+        }
+
+        public Task<IReadOnlyList<SongInfo>> GetRankingTracksAsync(long rankId)
+        {
+            if (ActivePlatform.Value == MusicPlatform.NetEase)
+                return AppLog.Player.TimeAsync($"获取网易云榜单歌曲（{rankId}）",
+                    () => netease.GetPlaylistTracksAsync(rankId.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                    songs => $"，{songs.Count} 首");
+
+            return AppLog.Player.TimeAsync($"获取排行榜歌曲（rank {rankId}）",
+                async () =>
+                {
+                    var all = new List<SongInfo>();
+
+                    for (int page = 1; page <= 3; page++)
+                    {
+                        JObject chunk = await api.GetRankSongsAsync(rankId, page, 100).ConfigureAwait(false);
+                        var songs = KuGouMapper.RankTracks(chunk);
+                        all.AddRange(songs);
+
+                        AppLog.Player.Add($"榜单 {rankId} 第 {page} 页：{songs.Count} 首");
+
+                        if (songs.Count < 100)
+                            break;
+                    }
+
+                    return (IReadOnlyList<SongInfo>)all;
+                },
+                songs => $"，{songs.Count} 首");
+        }
+
         private static async Task<T> mapAsync<T>(Func<Task<JObject>> request, Func<JObject, T> map)
             => map(await request().ConfigureAwait(false));
 
@@ -1076,8 +1117,14 @@ namespace OsuPlayer.Game.Music
 
         // -------- 播放地址缓存与预解析 --------
 
+        /// <summary>网易云曲目只提供「标准」音质，其余档位一律按标准解析。</summary>
+        public const string NetEaseQuality = "128";
+
+        private static string effectiveQuality(SongInfo song, string quality)
+            => song.Platform == MusicPlatform.NetEase ? NetEaseQuality : quality;
+
         private static string prefetchKey(SongInfo song, string quality)
-            => $"{song.Platform}|{song.Hash}|{quality}";
+            => $"{song.Platform}|{song.Hash}|{effectiveQuality(song, quality)}";
 
         /// <summary>
         /// Returns a still-valid resolved URL for this track (and quality), if one is cached.
@@ -1174,7 +1221,7 @@ namespace OsuPlayer.Game.Music
             {
                 try
                 {
-                    NetEasePlayUrl result = await netease.GetPlayUrlAsync(song, quality).ConfigureAwait(false);
+                    NetEasePlayUrl result = await netease.GetPlayUrlAsync(song, effectiveQuality(song, quality)).ConfigureAwait(false);
 
                     if (!string.IsNullOrEmpty(result.Url))
                     {
@@ -1641,6 +1688,71 @@ namespace OsuPlayer.Game.Music
             AppLog.Player.Add($"timing 已应用到歌曲 id {songHash}（匹配 {matches} 处）｜变速 {timing.TempoLines.Count()} 处，kiai {timing.KiaiSections.Count} 段", LogLevel.Important);
 
             queueStateSave();
+            return matches;
+        }
+
+        /// <summary>该曲目是否保存过手动 timing（timing 编辑器提交或 .osu 导入）。</summary>
+        public bool HasTimingOverride(string? songHash)
+            => !string.IsNullOrEmpty(songHash) && timingOverrides.ContainsKey(songHash);
+
+        /// <summary>
+        /// 删除当前曲目的手动 timing（不可恢复），随后节拍源会重新按模型分析音频。
+        /// 只清当前曲目：调用前请确认用户选中了正确的歌。
+        /// </summary>
+        public void ClearTiming()
+        {
+            if (CurrentSong.Value is not { } song)
+                return;
+
+            ClearTimingFor(song.Hash);
+        }
+
+        /// <summary>
+        /// 按歌曲 id（hash）删除手动 timing：移出记忆表、把歌曲对象的时间轴置空，
+        /// 并自增 <see cref="TimingRevision"/> 通知节拍源重新分析（回到模型判定）。
+        /// 返回匹配到的列表条目数。
+        /// </summary>
+        public int ClearTimingFor(string songHash)
+        {
+            if (string.IsNullOrEmpty(songHash))
+                return 0;
+
+            bool removed = timingOverrides.Remove(songHash);
+            int matches = 0;
+
+            if (CurrentSong.Value is { } current && string.Equals(current.Hash, songHash, StringComparison.OrdinalIgnoreCase))
+            {
+                CurrentSong.Value = current with { Timing = null };
+                TimingRevision.Value++;
+                matches++;
+            }
+
+            matches += clearIn(Queue, songHash);
+            matches += clearIn(LocalTracks, songHash);
+            matches += clearIn(History, songHash);
+            matches += clearIn(Liked, songHash);
+
+            AppLog.Player.Add($"手动 timing 已删除（歌曲 id {songHash}，记忆表命中={removed}，匹配 {matches} 处），恢复为模型判定", LogLevel.Important);
+
+            queueStateSave();
+            return matches;
+        }
+
+        private static int clearIn(BindableList<SongInfo> list, string songHash)
+        {
+            int matches = 0;
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (!string.Equals(list[i].Hash, songHash, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (list[i].Timing is not null)
+                    list[i] = list[i] with { Timing = null };
+
+                matches++;
+            }
+
             return matches;
         }
 
@@ -2213,27 +2325,28 @@ namespace OsuPlayer.Game.Music
             // 本次加载请求的序号；加载失败时用它判断是否还有更新的请求在跑（有的话由它收尾）。
             long serial = ++playSerial;
 
-            // Raise the switch gate synchronously, before the first await: while this song is loading,
-            // Update() must not treat the previous (completed) track's HasCompleted as a new auto-advance.
-            trackSwitchInProgress = true;
-
-            // Trial state from the previous song must not leak into the one loading now; it is
-            // re-established below once the new track is actually decoded.
-            isPreviewTrack = false;
-            previewLimitMs = 0;
-
             SongInfo song = Queue[currentIndex];
 
             // 手动调整过的 timing 优先（按 hash 记忆），覆盖谱面自带或分析得到的时间轴。
             if (timingOverrides.TryGetValue(song.Hash, out BeatmapTiming? editedTiming))
                 song = song with { Timing = editedTiming };
 
-            // 点歌拦截：歌名命中敏感词时不发起任何网络请求，直接报错并停止播放。
+            // 点歌拦截：歌名命中敏感词时不发起任何网络请求，也不打断当前正在播放的曲目，只提示。
             if (ContainsBlockedKeyword(song.Name))
             {
                 blockPlayback(song, serial);
                 return;
             }
+
+            // Raise the switch gate synchronously, before the first await: while this song is loading,
+            // Update() must not treat the previous (completed) track's HasCompleted as a new auto-advance.
+            // 放在拦截判断之后：拦截图不碰播放状态，也就不能把闸门拉起来。
+            trackSwitchInProgress = true;
+
+            // Trial state from the previous song must not leak into the one loading now; it is
+            // re-established below once the new track is actually decoded.
+            isPreviewTrack = false;
+            previewLimitMs = 0;
 
             AppLog.Player.Add($"开始加载：{describe(song)}，音质 {Quality.Value}，时长 {song.DurationMs / 1000:0}s");
             CurrentSong.Value = song;
@@ -2383,7 +2496,8 @@ namespace OsuPlayer.Game.Music
         }
 
         /// <summary>
-        /// 歌名命中敏感词：不解析地址、不加载音轨，直接停掉当前播放并报错。
+        /// 歌名命中敏感词：不解析地址、不加载音轨，也不打断当前正在播放的曲目，只弹通知提示。
+        /// 只放开切歌闸门（本请求已被记作最新序列，若之前有加载在跑，它会因序列过期自行丢弃）。
         /// </summary>
         private void blockPlayback(SongInfo song, long serial)
         {
@@ -2394,16 +2508,14 @@ namespace OsuPlayer.Game.Music
                 if (serial != playSerial)
                     return;
 
-                StatusText.Value = "该歌曲已被拦截，无法播放";
-                IsPlaying.Value = false;
+                // 拦截不切歌：闸门必须保持放开，否则 Update() 的自动切歌会被永久卡住。
+                trackSwitchInProgress = false;
 
                 notifications?.Post(new SimpleNotification
                 {
                     Text = $"《{song.Name}》已被拦截，无法播放",
                     IsImportant = true,
                 });
-
-                abortPlayback(serial, song, "歌名包含敏感词");
             });
         }
 
@@ -2666,7 +2778,7 @@ namespace OsuPlayer.Game.Music
             try
             {
                 result = await AppLog.Player.TimeAsync($"解析网易云播放地址 {describe(song)}",
-                    () => netease.GetPlayUrlAsync(song, Quality.Value),
+                    () => netease.GetPlayUrlAsync(song, effectiveQuality(song, Quality.Value)),
                     r => $"，{(r.Preview ? "试听片段" : "完整曲目")}，{(string.IsNullOrEmpty(r.Url) ? "无地址" : "有地址")}").ConfigureAwait(false);
             }
             catch (Exception e)

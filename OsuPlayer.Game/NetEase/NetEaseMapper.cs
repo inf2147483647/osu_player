@@ -58,6 +58,29 @@ namespace OsuPlayer.Game.NetEase
             return playlists;
         }
 
+        /// <summary>排行榜列表：/weapi/toplist/detail → <c>list[]</c>，每项是榜单歌单。</summary>
+        public static IReadOnlyList<RankInfo> Toplists(JObject json)
+        {
+            var ranks = new List<RankInfo>();
+
+            foreach (JToken item in json["list"] as JArray ?? new JArray())
+            {
+                long id = num(item, "id");
+
+                if (id <= 0)
+                    continue;
+
+                ranks.Add(new RankInfo(
+                    id,
+                    item["name"]?.ToString() ?? "未命名榜单",
+                    cover(item["coverImgUrl"]?.ToString()),
+                    item["updateFrequency"]?.ToString() ?? string.Empty,
+                    (int)num(item, "trackCount")));
+            }
+
+            return ranks;
+        }
+
         public static IReadOnlyList<SongInfo> Songs(JToken? token)
         {
             var songs = new List<SongInfo>();

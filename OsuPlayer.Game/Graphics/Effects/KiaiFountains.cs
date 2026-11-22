@@ -36,7 +36,7 @@ namespace OsuPlayer.Game.Graphics.Effects
         public event Action<int, int>? Fired;
 
         /// <summary>一拍的全部信息（供桌面歌词复刻圆饼的节拍脉冲与 kiai 闪白）。</summary>
-        public readonly record struct BeatEvent(double BeatLength, bool Kiai, float Amplitude, bool Downbeat);
+        public readonly record struct BeatEvent(double BeatLength, bool Kiai, float Amplitude, bool Downbeat, double TimeUntilNextBeat, bool NextDownbeat);
 
         /// <summary>
         /// 每个节拍触发一次（由 osu! 的 BeatSyncedContainer 驱动）。
@@ -108,11 +108,16 @@ namespace OsuPlayer.Game.Graphics.Effects
 
             // 只转发数据，不做任何判定：桌面歌词的圆饼按同样的拍点做收缩/涟漪与 kiai 闪白。
             // Downbeat 用 OsuLogo 的口径：每小节第一拍播放心跳的"落点"样本。
+            int numerator = timingPoint.TimeSignature.Numerator;
             Beat?.Invoke(new BeatEvent(
                 timingPoint.BeatLength,
                 effectPoint.KiaiMode,
                 Math.Max(0, amplitudes.Maximum),
-                beatIndex % timingPoint.TimeSignature.Numerator == 0));
+                beatIndex % numerator == 0,
+                // 提前量：本容器没有 early activation（事件就在真实拍点上），
+                // 子进程据此把下一拍的心跳提前播放，抵消 IPC/UI/音频缓冲造成的延迟。
+                TimeUntilNextBeat,
+                (beatIndex + 1) % numerator == 0));
         }
 
         protected override void Update()

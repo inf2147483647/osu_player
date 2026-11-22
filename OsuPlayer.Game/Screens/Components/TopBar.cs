@@ -77,6 +77,7 @@ namespace OsuPlayer.Game.Screens.Components
                         nav(FontAwesome.Solid.Cog, "设置", PanelKind.Settings),
                         nav(FontAwesome.Solid.FolderOpen, "本地音乐", PanelKind.Local),
                         nav(FontAwesome.Solid.Compass, "推荐", PanelKind.Recommend),
+                        nav(FontAwesome.Solid.Trophy, "排行榜", PanelKind.Ranking),
                         nav(FontAwesome.Solid.Search, "搜索", PanelKind.Search),
                         nav(FontAwesome.Solid.BroadcastTower, "私人 FM", PanelKind.PersonalFm),
                         nav(FontAwesome.Solid.Heart, "我的喜欢", PanelKind.Liked),

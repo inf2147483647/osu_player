@@ -38,5 +38,25 @@ namespace OsuPlayer.Game.Music.BeatSync
         double HopRate,
         string? EngineBRejectReason,
         double RawBpm,
-        double RawBeatPhaseMs);
+        double RawBeatPhaseMs)
+    {
+        /// <summary>小节原点决策的中间量（仅评测/调参使用，正常运行可为 null）。</summary>
+        public DownbeatDiagnostics? Downbeat { get; init; }
+    }
+
+    /// <summary>
+    /// 「四拍里哪一拍是小节起点」的决策证据：首起音锚点、下拍模型的逐拍位平均概率、
+    /// 结构对比分数，以及最终采用的来源。用于离线比较不同融合策略。
+    /// </summary>
+    public sealed record DownbeatDiagnostics(
+        int AnchorOffset,
+        int ModelOffset,
+        double[] ModelScores,
+        double[] StructureScores,
+        int ChosenOffset,
+        string Source,
+        double OnsetResidualLowMs,
+        double OnsetResidualFullMs,
+        double[] HalfScores,
+        double[] LocalAccentScores);
 }

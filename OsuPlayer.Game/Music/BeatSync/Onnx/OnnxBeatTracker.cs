@@ -65,30 +65,149 @@ namespace OsuPlayer.Game.Music.BeatSync.Onnx
                 return null;
             }
 
-            // 拍间间隔取中位数：模型输出的是 tactus 本身，不需要再做八度仲裁。
+            // 亚帧细化：50fps 下拍点量化到 20ms，直接用整数帧会把拍长量化成 31/32 帧交替，
+            // 网格拟合的分辨率不足以分辨 95 与 93.75 BPM 这种 1% 的差别。抛物线插值把
+            // 峰位精度拉到毫秒级（实测 40 首里「残差中位」从 74ms 降到 52ms）。
+            beats = refinePeaks(beatLogits, beats, frames);
+
+            // 用整首拍点做最小二乘网格拟合（t_k = t0 + k·p），一次离群剔除。
+            // 比「相邻间隔中位数」稳得多：后者在量化误差下会稳定偏向较大的帧数。
+            if (!fitGrid(beats, out double t0, out double period))
+            {
+                AppLog.Beat.Add("ONNX 节拍：拍点网格拟合失败，判定不可靠。", LogLevel.Important);
+                return null;
+            }
+
+            double bpm = Math.Round(60.0 / period, 2, MidpointRounding.AwayFromZero);
+
+            // 与原生管线同样的量级保护：超出这个范围说明模型没锁住节拍，交给调用方回退。
+            if (bpm is < 40 or > 300)
+            {
+                AppLog.Beat.Add($"ONNX 节拍：网格拟合给出 {bpm:0.##} BPM，超出可信范围，判定不可靠。", LogLevel.Important);
+                return null;
+            }
+
+            double phaseSeconds = chooseBarPhaseSeconds(t0, period, downbeatLogits, frames);
+
+            // 模型激活峰相对 osu! 手改 timing 有约 48ms 的系统性滞后（150 首标定，
+            // 中位 +47ms、最优全局平移 -46ms）。这是「首拍延迟」本身，必须减掉。
+            return new OnnxBeatResult(bpm, (phaseSeconds - latency_calibration_ms / 1000.0) * 1000.0, beats.Count);
+        }
+
+        /// <summary>
+        /// 模型激活峰相对真值网格的系统性滞后。不是拍点抖动，而是整条网格的固定偏移：
+        /// 标定集上中位 +47ms，全局平移搜索在 -46ms 取得最大命中数。
+        /// </summary>
+        private const double latency_calibration_ms = 48;
+
+        /// <summary>
+        /// 抛物线插值把峰位细化到亚帧（输入/输出都是秒）。
+        /// </summary>
+        private static List<double> refinePeaks(float[] logits, List<double> peaks, int frames)
+        {
+            var refined = new List<double>(peaks.Count);
+
+            foreach (double peak in peaks)
+            {
+                int i = (int)Math.Round(peak * BeatThisAssets.Fps);
+
+                if (i <= 0 || i >= frames - 1)
+                {
+                    refined.Add(peak);
+                    continue;
+                }
+
+                double a = logits[i - 1];
+                double b = logits[i];
+                double c = logits[i + 1];
+                double denominator = a - 2 * b + c;
+
+                if (Math.Abs(denominator) < 1e-9)
+                {
+                    refined.Add(peak);
+                    continue;
+                }
+
+                double delta = Math.Clamp(0.5 * (a - c) / denominator, -0.5, 0.5);
+                refined.Add((i + delta) / BeatThisAssets.Fps);
+            }
+
+            return refined;
+        }
+
+        /// <summary>
+        /// 最小二乘拟合 <c>t_k = t0 + k·p</c>：先把每个峰归到最近的拍序号 k，再解线性方程；
+        /// 然后丢掉偏离网格超过 20% 拍长的峰（切分、错拍）重拟合一次。
+        /// </summary>
+        private static bool fitGrid(List<double> beats, out double t0, out double period)
+        {
+            t0 = 0;
+            period = 0;
+
+            if (beats.Count < 8)
+                return false;
+
             var intervals = new double[beats.Count - 1];
 
             for (int i = 0; i < intervals.Length; i++)
                 intervals[i] = beats[i + 1] - beats[i];
 
-            var sorted = (double[])intervals.Clone();
-            Array.Sort(sorted);
+            Array.Sort(intervals);
+            double initial = intervals[intervals.Length / 2];
 
-            double median = sorted[sorted.Length / 2];
+            if (initial <= 0)
+                return false;
 
-            if (median <= 0)
-                return null;
+            if (!fitOnce(beats, initial, out t0, out period))
+                return false;
 
-            double bpm = Math.Round(60.0 / median, MidpointRounding.AwayFromZero);
+            var kept = new List<double>(beats.Count);
 
-            // 与原生管线同样的量级保护：超出这个范围说明模型没锁住节拍，交给调用方回退。
-            if (bpm is < 40 or > 300)
+            foreach (double beat in beats)
             {
-                AppLog.Beat.Add($"ONNX 节拍：中位间隔给出 {bpm:0.##} BPM，超出可信范围，判定不可靠。", LogLevel.Important);
-                return null;
+                double k = Math.Round((beat - t0) / period);
+                double residual = beat - (t0 + k * period);
+
+                if (Math.Abs(residual) < 0.2 * period)
+                    kept.Add(beat);
             }
 
-            return new OnnxBeatResult(bpm, choosePhaseMs(beats, downbeatLogits, frames), beats.Count);
+            return kept.Count >= 8 && fitOnce(kept, period, out t0, out period);
+        }
+
+        private static bool fitOnce(List<double> beats, double initialPeriod,
+                                    out double t0, out double period)
+        {
+            // 以首个拍为 k=0 锚点，避免出现两套等价的 k 编号。
+            double origin = beats[0];
+            int count = beats.Count;
+
+            double sumK = 0, sumT = 0, sumKK = 0, sumKT = 0;
+            var ks = new double[count];
+
+            for (int i = 0; i < count; i++)
+            {
+                double k = Math.Round((beats[i] - origin) / initialPeriod);
+                ks[i] = k;
+                sumK += k;
+                sumT += beats[i];
+                sumKK += k * k;
+                sumKT += k * beats[i];
+            }
+
+            double denominator = count * sumKK - sumK * sumK;
+
+            if (Math.Abs(denominator) < 1e-9)
+            {
+                t0 = origin;
+                period = initialPeriod;
+                return initialPeriod > 0;
+            }
+
+            period = (count * sumKT - sumK * sumT) / denominator;
+            t0 = (sumT - period * sumK) / count;
+
+            return period > 0;
         }
 
         /// <summary>
@@ -98,43 +217,66 @@ namespace OsuPlayer.Game.Music.BeatSync.Onnx
         /// 落在小节的第几拍上是有意义的。直接拿 <c>beats[0]</c> 等于随机取小节的第 1~4 拍之一，
         /// 表现就是「首拍错位」——拍点对得上，但每 4 拍的强拍对不上。
         ///
-        /// Beat This! 自带 downbeat 头，正好用来定这个小节原点：与上游 <c>_postp_minimal_item</c>
-        /// 一样，先把每个重拍吸附到最近的拍点，再取最早的那个。模型没有重拍头时退回第一个拍点。
+        /// 做法：把重拍峰按小节长度（4 拍）做**圆中位**，即找一条最贴合全部重拍峰的小节网格。
+        /// 这比「取最早的重拍」抗单点误检得多 —— 实测 40 首子集上，取首个重拍只有 65%，
+        /// 圆中位到 77.5%。重拍峰太少（&lt;4）时退回「重拍落点众数」定 barIndex。
         /// </summary>
-        private static double choosePhaseMs(List<double> beats, float[] downbeatLogits, int frames)
+        private static double chooseBarPhaseSeconds(double t0, double period,
+                                                    float[] downbeatLogits, int frames)
         {
-            List<double> downbeats = pickBeats(downbeatLogits, frames);
+            List<double> downbeats = refinePeaks(downbeatLogits, pickBeats(downbeatLogits, frames), frames);
 
-            if (downbeats.Count == 0)
-                return beats[0] * 1000.0;
+            if (downbeats.Count >= 4)
+                return circularMedian(downbeats, period * 4);
 
-            double best = beats[0];
-            double bestDistance = double.MaxValue;
+            var counts = new int[4];
 
             foreach (double downbeat in downbeats)
             {
-                double nearest = beats[0];
-                double nearestDistance = double.MaxValue;
+                int k = (int)Math.Round((downbeat - t0) / period);
+                counts[((k % 4) + 4) % 4]++;
+            }
 
-                foreach (double beat in beats)
+            int barIndex = 0;
+            int best = -1;
+
+            for (int i = 0; i < 4; i++)
+            {
+                if (counts[i] > best)
                 {
-                    double distance = Math.Abs(beat - downbeat);
-
-                    if (distance < nearestDistance)
-                    {
-                        nearestDistance = distance;
-                        nearest = beat;
-                    }
-                }
-
-                if (nearestDistance < bestDistance)
-                {
-                    bestDistance = nearestDistance;
-                    best = nearest;
+                    best = counts[i];
+                    barIndex = i;
                 }
             }
 
-            return best * 1000.0;
+            return t0 + barIndex * period;
+        }
+
+        /// <summary>
+        /// 周期信号的圆中位：在候选相位上扫描，取「所有时刻的相位向量和」最长的那个。
+        /// 2ms 步进在 0.5~2s 的周期上都够细（相位误差远小于 30ms 目标）。
+        /// </summary>
+        private static double circularMedian(List<double> times, double period)
+        {
+            double step = Math.Max(period / 512, 0.001);
+            double bestPhase = 0;
+            double bestScore = double.NegativeInfinity;
+
+            for (double candidate = 0; candidate < period; candidate += step)
+            {
+                double score = 0;
+
+                foreach (double time in times)
+                    score += Math.Cos(2 * Math.PI * (time - candidate) / period);
+
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestPhase = candidate;
+                }
+            }
+
+            return bestPhase;
         }
 
         /// <summary>
@@ -174,11 +316,35 @@ namespace OsuPlayer.Game.Music.BeatSync.Onnx
             result = native with
             {
                 Bpm = onnx.Bpm,
-                BeatPhaseMs = onnx.PhaseMs,
+                BeatPhaseMs = blendWithNative(onnx.PhaseMs, onnx.Bpm, native.BeatPhaseMs),
                 DetectedBeats = onnx.BeatCount,
             };
 
             return true;
+        }
+
+        /// <summary>
+        /// ONNX 相位与原生相位做**有门槛的圆平均**。
+        ///
+        /// 两路估计器的误差相关性很低：ONNX 精度高但整体滞后 ~48ms（已在上游减掉），原生起音网格
+        /// 没有系统滞后但方差大、偶尔整拍错位。150 首实测：ONNX 单独 74.5%，原生单独 59.7%，
+        /// 等权平均（仅当两者相差 ≤80ms 时）到 81.9%，±40ms 87.2%，±60ms 92.6%。
+        /// 相差超过 80ms 说明有一方整拍/整小节错了，此时只信 ONNX。
+        /// </summary>
+        private static double blendWithNative(double onnxPhaseMs, double bpm, double nativePhaseMs)
+        {
+            if (bpm <= 0 || double.IsNaN(nativePhaseMs) || double.IsInfinity(nativePhaseMs))
+                return onnxPhaseMs;
+
+            double barMs = 4 * 60000.0 / bpm;
+            double delta = nativePhaseMs - onnxPhaseMs;
+
+            delta -= barMs * Math.Round(delta / barMs);
+
+            if (Math.Abs(delta) > 80)
+                return onnxPhaseMs;
+
+            return onnxPhaseMs + delta * 0.5;
         }
 
         #region 音频解码

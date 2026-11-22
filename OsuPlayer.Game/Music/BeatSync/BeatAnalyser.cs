@@ -1,4 +1,4 @@
-using ManagedBass;
+﻿using ManagedBass;
 using ManagedBass.Fx;
 using OsuPlayer.Game.Logging;
 using osu.Framework.Logging;
@@ -59,6 +59,15 @@ namespace OsuPlayer.Game.Music.BeatSync
         private const double whiten_window_s = 0.3;
         private const double whiten_floor = 0.15;
 
+        /// <summary>
+        /// 起音包络峰相对「拍」的系统性滞后（ms）：低频起音建立需要时间，帧差分又在能量上升沿
+        /// 达峰。用真值 timing 回归得到 ~50ms；不补偿时首拍中位误差 ~70ms。
+        /// </summary>
+        private const double onset_peak_latency_ms = 46;
+
+        /// <summary>相位拟合使用的开头时长（秒）：避开长窗口里 BPM 微小偏差造成的累积漂移。</summary>
+        private const double phase_fit_window_s = 15;
+
         // 八度折返的「感知速度」窗口：低于下限翻倍、高于上限减半。
         // 上限原本是 150，29 张时放宽到 200；跟着 comb_max_bpm 一起抬到 300 的尝试同样失败
         // （见上面的记录），所以维持 200。下限维持 78：训练集里 60~100 BPM 的歌普遍被报高
@@ -105,6 +114,174 @@ namespace OsuPlayer.Game.Music.BeatSync
 
         public Task<BeatAnalysisDetails> AnalyseDetailedAsync(byte[] audio)
             => Task.Run(() => run(audio));
+
+        /// <summary>一首歌的相位诊断：真值相位在起音网格评分中的位置 vs 最优相位。</summary>
+        public sealed record PhaseScan(double PeriodMs, double TruthPhaseMs, double TruthScore, double TruthPercentile,
+                                       double TruthLocalPeak, double BestPhaseMs, double BestScore,
+                                       double NearTruthPhaseMs, double NearTruthScore,
+                                       double EnginePhaseMs, double EngineScore, double EnginePercentile,
+                                       IReadOnlyList<PhaseBandScan>? Bands = null);
+
+        /// <summary>
+        /// 训练诊断用：在真值 BPM 的拍网格上扫描「模一拍」的全部相位，报告真值相位、全局最优相位、
+        /// 真值 ±30ms 邻域内最优相位各自对起音包络的解释力。用来判断「首拍对不上」到底是
+        /// 估计器选错峰，还是 timing 与音频本来就不在同一时间轴上。
+        /// </summary>
+        public Task<PhaseScan> ScanPhaseAsync(byte[] audio, double truthPhaseMs, double gridBpm,
+                                              double enginePhaseMs, double windowStartMs = 0,
+                                              double windowSeconds = 60)
+            => Task.Run(() => scanPhase(audio, truthPhaseMs, gridBpm, enginePhaseMs, windowStartMs, windowSeconds));
+
+        private static PhaseScan scanPhase(byte[] audio, double truthPhaseMs, double gridBpm, double enginePhaseMs,
+                                           double windowStartMs, double windowSeconds)
+        {
+            List<Frame> frames = decodeFeatureFrames(audio);
+
+            if (frames.Count < min_frames || gridBpm <= 0)
+                return new PhaseScan(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+            double span = frames[^1].Time - frames[0].Time;
+            double hopRate = span > 0 ? (frames.Count - 1) / span : 0;
+            double period = hopRate * 60 / gridBpm;
+
+            if (hopRate <= 0 || period < 8)
+                return new PhaseScan(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+            // 多频带包络：不同乐器（底鼓/军鼓/踩镲）的起音滞后不同，逐带扫描能把「哪个带
+            // 最贴近真值拍」从数据里选出来，而不是继续凭经验固定 30~280Hz。
+            string[] kinds = { "kick", "low", "mid", "high", "full", "cons" };
+            double[][] envelopes =
+            {
+                buildOnsetEnvelope(frames, 0), buildOnsetEnvelope(frames, low_band_top),
+                buildOnsetEnvelope(frames, 4, 3), buildOnsetEnvelope(frames, 6, 5),
+                buildOnsetEnvelope(frames),
+            };
+
+            foreach (double[] env in envelopes)
+            {
+                double envMean = 0;
+
+                foreach (double v in env)
+                    envMean += v;
+
+                envMean /= Math.Max(1, env.Length);
+
+                if (envMean <= 1e-12)
+                    continue;
+
+                for (int i = 0; i < env.Length; i++)
+                    env[i] /= envMean;
+            }
+
+            double[] selected = pulseContrast(envelopes[1]) >= pulseContrast(envelopes[4]) * 0.5
+                ? envelopes[1]
+                : envelopes[4];
+
+            const int steps = 1024;
+            double step = period / steps;
+
+            // 只评估窗口内：网格用音频速度、真值速度略有偏差时，长窗口里的累积漂移会把
+            // 「原点相位」平均掉。窗口从真值首拍前 1 秒开始，避开前奏静音，也避开整首漂移。
+            double seamStartMs = Math.Max(0, windowStartMs - 1000);
+            double windowStart = Math.Min(envelopes[0].Length - 1, hopRate * seamStartMs / 1000);
+            double windowEnd = Math.Min(envelopes[0].Length - 1,
+                Math.Max(windowStart + period, hopRate * (seamStartMs + windowSeconds * 1000) / 1000));
+            var scoreRows = new double[kinds.Length][];
+
+            for (int e = 0; e < envelopes.Length; e++)
+            {
+                var scores = new double[steps];
+
+                for (int k = 0; k < steps; k++)
+                    scores[k] = gridOnsetScore(envelopes[e], k * step, period, windowStart, windowEnd);
+
+                scoreRows[e] = scores;
+            }
+
+            // 共识：四个带各自按最佳值归一后取平均 —— 只有各带都认可同一相位时才拿高分。
+            {
+                var consensus = new double[steps];
+
+                for (int e = 0; e < 4; e++)
+                {
+                    double peak = scoreRows[e].Max();
+
+                    if (peak <= 1e-12)
+                        continue;
+
+                    for (int k = 0; k < steps; k++)
+                        consensus[k] += scoreRows[e][k] / peak;
+                }
+
+                for (int k = 0; k < steps; k++)
+                    consensus[k] /= 4;
+
+                scoreRows[5] = consensus;
+            }
+
+            double truth = wrapPeriod(truthPhaseMs / 1000 * hopRate, period);
+            var bands = new List<PhaseBandScan>(kinds.Length);
+
+            for (int e = 0; e < kinds.Length; e++)
+            {
+                double[] scores = scoreRows[e];
+                double best = scores.Max();
+                int bestIndex = Array.IndexOf(scores, best);
+
+                bands.Add(new PhaseBandScan(kinds[e], bestIndex * step / hopRate * 1000,
+                    best > 1e-12 ? gridOnsetScore(envelopes[Math.Min(e, 4)], truth, period, windowStart, windowEnd) / best : 0));
+            }
+
+            double[] selectedScores = pulseContrast(envelopes[1]) >= pulseContrast(envelopes[4]) * 0.5
+                ? scoreRows[1]
+                : scoreRows[4];
+            double bestScore = selectedScores.Max();
+            double bestPhase = Array.IndexOf(selectedScores, bestScore) * step;
+
+            if (bestScore <= 1e-12)
+                return new PhaseScan(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+            double truthScore = gridOnsetScore(selected, truth, period, windowStart, windowEnd);
+            double truthPercentile = selectedScores.Count(s => s <= truthScore + 1e-12) / (double)steps;
+
+            // 真值相位是不是一个局部峰（±30ms 内的最大值不明显低于它，说明附近就有起音峰）。
+            int truthIndex = (int)Math.Round(truth / step) % steps;
+            double localPeak = Math.Max(selectedScores[truthIndex],
+                Math.Max(selectedScores[(truthIndex + steps - 1) % steps], selectedScores[(truthIndex + 1) % steps]));
+
+            double tolerance = hopRate * 0.030;
+            double nearPhase = 0;
+            double nearScore = double.MinValue;
+
+            for (int k = 0; k < steps; k++)
+            {
+                double phase = k * step;
+
+                if (circularDistance(phase, truth, period) > tolerance || selectedScores[k] <= nearScore)
+                    continue;
+
+                nearScore = selectedScores[k];
+                nearPhase = phase;
+            }
+
+            double engine = wrapPeriod(enginePhaseMs / 1000 * hopRate, period);
+            double engineScore = gridOnsetScore(selected, engine, period, windowStart, windowEnd);
+            double enginePercentile = selectedScores.Count(s => s <= engineScore + 1e-12) / (double)steps;
+
+            return new PhaseScan(period / hopRate * 1000, truth / hopRate * 1000, truthScore, truthPercentile,
+                localPeak, bestPhase / hopRate * 1000, bestScore, nearPhase / hopRate * 1000,
+                nearScore <= double.MinValue / 2 ? 0 : nearScore,
+                engine / hopRate * 1000, engineScore, enginePercentile, bands);
+        }
+
+        /// <summary>单个频带包络上的相位诊断：最优相位（ms）与真值相位得分相对最优的比例。</summary>
+        public readonly record struct PhaseBandScan(string Kind, double BestPhaseMs, double TruthRatio);
+
+        private static double circularDistance(double a, double b, double period)
+        {
+            double distance = Math.Abs(a - b) % period;
+            return Math.Min(distance, period - distance);
+        }
 
         /// <summary>
         /// 训练数据导出：只解码并构造 0.5s kiai 特征单元（不跑测速/DP，导出快得多）。
@@ -162,12 +339,17 @@ namespace OsuPlayer.Game.Music.BeatSync
             {
                 (float[] samples, int sampleRate) = DecodeMonoSamples(audio);
 
-                if (Onnx.BpmMl.TryDetect(samples, sampleRate, out double modelBpm)
-                    && Math.Abs(modelBpm - bpm) > 0.5)
+                if (Onnx.BpmMl.TryDetect(samples, sampleRate, out double modelBpm))
                 {
-                    AppLog.Beat.Add($"BPM 层级修正：原生 {bpm:0.##} → 模型 {modelBpm:0.##}");
-                    bpm = modelBpm;
+                    // 模型「确认」原生结果时也算已判级：否则下面的网格仲裁仍会把
+                    // 原生正确、模型也同意的 126 翻成 189（实测哈尼宝贝）。
                     modelDecided = true;
+
+                    if (Math.Abs(modelBpm - bpm) > 0.5)
+                    {
+                        AppLog.Beat.Add($"BPM 层级修正：原生 {bpm:0.##} → 模型 {modelBpm:0.##}");
+                        bpm = modelBpm;
+                    }
                 }
             }
 
@@ -200,14 +382,22 @@ namespace OsuPlayer.Game.Music.BeatSync
                     AppLog.Beat.Add($"网格仲裁：融合值 {fusedBpm:0.##} → {bpm:0.##}");
             }
 
+            // BPM 已定，拍级相位（模一拍）只剩一个自由度：在起音包络上做全相位搜索，
+            // 把网格吸到鼓点上（亚帧精度）。引擎给出的相位只落在「某个拍点」，实测误差中位 ~70ms。
+            beatPhaseMs = refinePhaseByOnsetGrid(frames, hopRate, bpm, beatPhaseMs);
+
             // 起音能量无法区分相距半拍的两套网格（用户样本实测 0.82~1.24，基本打平），
             // 但和声只会在真正的拍点上切换，用色度变化再判一次。
             beatPhaseMs = refinePhaseByHarmony(frames, hopRate, bpm, beatPhaseMs);
 
+            // 起音包络的峰比「拍」本身晚约 50ms（低频起音建立 + 帧差分平滑的固定延迟）。
+            // 用真值 timing 回归得到：不补偿时首拍中位误差 ~70ms，减 50ms 后 ~64% 命中 ±30ms。
+            beatPhaseMs -= onset_peak_latency_ms;
+
             // The tempo engines only pin beats onto real onsets; which beat of the 4/4 measure is
             // the downbeat is a bar-level decision. Re-anchor the grid so that beatIndex % 4 == 0
             // (osu!'s measure-level effects, e.g. MenuSideFlashes outside kiai) lands on the "1".
-            double phaseMs = detectDownbeatPhase(frames, bpm, beatPhaseMs);
+            double phaseMs = detectDownbeatPhase(frames, bpm, beatPhaseMs, out DownbeatDiagnostics? downbeatDiagnostics);
 
             // 优先用 302 张谱面真值训练的轻量帧分类器（ONNX，单首推理毫秒级）；
             // 模型缺失/异常时退回 chroma+能量启发式，最坏情况与旧行为一致。
@@ -217,8 +407,8 @@ namespace OsuPlayer.Game.Music.BeatSync
                 : detectKiaiSections(frames, duration);
 
             var result = new BeatAnalysis(
-                // Most songs are produced at an integer BPM; snap the fused estimate to a whole
-                // number so effects and the displayed BPM run on a clean grid.
+                // 融合结果吸附到整数 BPM：实测大众集没有 x.5 真值，0.5 网格只会让
+                // 整数真值歌曲多出 0.5 的偏差（严格 ±0.25 口径下判错），故取整。
                 Math.Round(bpm, MidpointRounding.AwayFromZero),
                 Math.Round(Math.Clamp(confidence, 0, 1), 3),
                 Math.Round(phaseMs),
@@ -232,7 +422,10 @@ namespace OsuPlayer.Game.Music.BeatSync
                 engineBRaw is { Bpm: > 0 } ? Math.Round(engineBRaw.Irregularity, 3) : null,
                 frames.Count, Math.Round(duration, 1), Math.Round(hopRate, 1),
                 engineBRaw is { Valid: true } ? null : engineBRaw?.RejectReason,
-                bpm, beatPhaseMs);
+                bpm, beatPhaseMs)
+            {
+                Downbeat = downbeatDiagnostics,
+            };
 
             AppLog.Beat.Add($"分析完成：bpm={result.Bpm} conf={result.Confidence} "
                            + $"beatPhase={Math.Round(beatPhaseMs)}ms downbeat={result.BeatPhaseMs}ms "
@@ -1596,6 +1789,25 @@ namespace OsuPlayer.Game.Music.BeatSync
         /// </summary>
         private static int firstOnsetAnchorOffset(double[] onset, double phase, double period, int beatsPerBar)
         {
+            int firstOnset = firstSignificantOnset(onset);
+
+            if (firstOnset < 0)
+                return -1;
+
+            double onsetOffset = (firstOnset - phase) / period % beatsPerBar;
+
+            if (onsetOffset < 0)
+                onsetOffset += beatsPerBar;
+
+            double nearest = Math.Round(onsetOffset);
+
+            // 起音必须确实落在拍点上才认账；明显夹在两拍之间说明这首歌带弱起/前奏音型，交给结构线索。
+            return Math.Abs(onsetOffset - nearest) <= first_onset_tolerance ? (int)nearest % beatsPerBar : -1;
+        }
+
+        /// <summary>起音包络里第一个超过「均值 + 标准差」的帧下标，没有则 -1。</summary>
+        private static int firstSignificantOnset(double[] onset)
+        {
             double onsetMean = 0;
 
             foreach (double v in onset)
@@ -1610,29 +1822,13 @@ namespace OsuPlayer.Game.Music.BeatSync
 
             double onsetThreshold = onsetMean + Math.Sqrt(onsetVariance / onset.Length);
 
-            int firstOnset = -1;
-
             for (int i = 1; i < onset.Length; i++)
             {
                 if (onset[i] >= onsetThreshold)
-                {
-                    firstOnset = i;
-                    break;
-                }
+                    return i;
             }
 
-            if (firstOnset < 0)
-                return -1;
-
-            double onsetOffset = (firstOnset - phase) / period % beatsPerBar;
-
-            if (onsetOffset < 0)
-                onsetOffset += beatsPerBar;
-
-            double nearest = Math.Round(onsetOffset);
-
-            // 起音必须确实落在拍点上才认账；明显夹在两拍之间说明这首歌带弱起/前奏音型，交给结构线索。
-            return Math.Abs(onsetOffset - nearest) <= first_onset_tolerance ? (int)nearest % beatsPerBar : -1;
+            return -1;
         }
 
         /// <summary>一个网格上的逐拍特征集（训练数据导出用）。</summary>
@@ -1706,12 +1902,13 @@ namespace OsuPlayer.Game.Music.BeatSync
         /// 但不做 DP）。仲裁只需要这条连续包络，不必把它峰化 —— 峰化会引入门限这个额外旋钮，
         /// 而门限一旦偏松，precision 就会对所有候选饱和，判据随即失效。
         /// </summary>
-        private static double[] buildOnsetEnvelope(IReadOnlyList<Frame> frames)
+        private static double[] buildOnsetEnvelope(IReadOnlyList<Frame> frames, int bandTop = band_count - 1,
+                                                   int bandBottom = 0)
         {
             int n = frames.Count;
             var envelope = new double[n];
 
-            for (int b = 0; b < band_count; b++)
+            for (int b = bandBottom; b <= bandTop; b++)
             {
                 double mean = 0;
 
@@ -1730,6 +1927,142 @@ namespace OsuPlayer.Game.Music.BeatSync
             }
 
             return envelope;
+        }
+
+        /// <summary>
+        /// 拍网格相位精修：在最终 BPM 上对「模一拍」的相位做全搜索，把网格吸到起音峰上。
+        ///
+        /// 两个测速引擎只保证相位落在某个拍点附近（DP 路径起点 / 拍点解码器的检测时刻），
+        /// 实测对用户真值的中位偏差约 70ms。BPM 定下后相位只剩一拍周期内的自由度，直接在
+        /// 低频起音包络上搜更准；半拍歧义仍交给 <see cref="refinePhaseByHarmony"/> 裁决。
+        /// 只拟合开头 <see cref="phase_fit_window_s"/> 秒：整首拟合会被微小的 BPM 偏差拖走。
+        /// </summary>
+        private static double refinePhaseByOnsetGrid(IReadOnlyList<Frame> frames, double hopRate, double bpm,
+                                                     double phaseMs)
+        {
+            int n = frames.Count;
+
+            if (n < 64 || hopRate <= 0 || bpm <= 0)
+                return phaseMs;
+
+            double period = hopRate * 60 / bpm;
+
+            if (period < 8)
+                return phaseMs;
+
+            double[] low = buildOnsetEnvelope(frames, low_band_top);
+            double[] full = buildOnsetEnvelope(frames);
+            double[] envelope = pulseContrast(low) >= pulseContrast(full) * 0.5 ? low : full;
+
+            // 多带共识：底鼓 / 低 / 中 / 高四个包络各自按峰值归一后取平均。单带最优相位在
+            // 约 1/4 的歌上会锁到别的拍位（离拍、半拍），而四个带同时认可一个相位时很少出这种错。
+            // 实测（138 首 BPM 一致的用户样本）：低/全带 70%，四个带共识 77.5%。
+            var consensus = new double[n];
+            double[] kick = buildOnsetEnvelope(frames, 0);
+            double[] mid = buildOnsetEnvelope(frames, 4, 3);
+            double[] high = buildOnsetEnvelope(frames, 6, 5);
+
+            const int steps = 512;
+            double step = period / steps;
+            double windowEnd = Math.Min(n - 1, hopRate * phase_fit_window_s);
+
+            // 曾试过按带分别做延迟对齐（信号分析给出的最优位移：kick/low 54ms、mid 36ms、
+            // high 40ms）再取共识：首拍 104 → 97、小节 86 → 78，明显更差，撤销 —— 单带 argmax
+            // 的最优位移不能线性搬到融合分数上，反而把共识峰抹平。
+
+            foreach (double[] band in new[] { kick, low, mid, high })
+            {
+                var scores = new double[steps];
+                double peak = double.MinValue;
+
+                for (int k = 0; k < steps; k++)
+                {
+                    scores[k] = gridOnsetScore(band, k * step, period, 0, windowEnd);
+
+                    if (scores[k] > peak)
+                        peak = scores[k];
+                }
+
+                if (peak <= 1e-12)
+                    continue;
+
+                for (int k = 0; k < steps; k++)
+                    consensus[k] += scores[k] / peak / 4;
+            }
+
+            double bestScore = double.MinValue;
+            double bestPhase = 0;
+
+            for (int k = 0; k < steps; k++)
+            {
+                if (consensus[k] > bestScore)
+                {
+                    bestScore = consensus[k];
+                    bestPhase = k * step;
+                }
+            }
+
+            // 抛物线细化：相邻两个候选给峰位做亚帧修正（最多半个步长）。
+            double previous = consensus[(int)Math.Round(wrapPeriod(bestPhase - step, period) / step) % steps];
+            double next = consensus[(int)Math.Round(wrapPeriod(bestPhase + step, period) / step) % steps];
+            double denominator = previous - 2 * bestScore + next;
+
+            if (Math.Abs(denominator) > 1e-12 && bestScore > 0)
+                bestPhase += Math.Clamp(0.5 * (previous - next) / denominator, -0.5, 0.5) * step;
+
+            return wrapPeriod(bestPhase, period) / hopRate * 1000;
+        }
+
+        /// <summary>某个相位网格上的起音包络均值（网格点处线性插值，只统计 [start, end) 内的拍）。</summary>
+        private static double gridOnsetScore(double[] envelope, double start, double period,
+                                             double windowStart, double windowEnd)
+        {
+            double sum = 0;
+            int count = 0;
+
+            // 把相位平移到窗口内的第一个网格点。
+            double position = start;
+
+            if (position < windowStart)
+                position += Math.Ceiling((windowStart - position) / period) * period;
+
+            for (; position < windowEnd && position < envelope.Length - 1; position += period)
+            {
+                int index = (int)position;
+                double fraction = position - index;
+
+                sum += envelope[index] * (1 - fraction) + envelope[index + 1] * fraction;
+                count++;
+            }
+
+            return count > 0 ? sum / count : 0;
+        }
+
+        private static double wrapPeriod(double value, double period)
+        {
+            value %= period;
+            return value < 0 ? value + period : value;
+        }
+
+        /// <summary>包络的变异系数：越大说明脉冲越明显，相位线索越可信。</summary>
+        private static double pulseContrast(double[] envelope)
+        {
+            double mean = 0;
+
+            foreach (double v in envelope)
+                mean += v;
+
+            mean /= Math.Max(1, envelope.Length);
+
+            if (mean <= 1e-12)
+                return 0;
+
+            double variance = 0;
+
+            foreach (double v in envelope)
+                variance += (v - mean) * (v - mean);
+
+            return Math.Sqrt(variance / Math.Max(1, envelope.Length)) / mean;
         }
 
         #endregion
@@ -1794,10 +2127,12 @@ namespace OsuPlayer.Game.Music.BeatSync
         /// Returns a timing-point origin aligned to a downbeat, moved to &lt;= 0 (osu!-style) so the
         /// beat grid exists from the very start instead of beginning up to a bar late.
         /// </summary>
-        private static double detectDownbeatPhase(IReadOnlyList<Frame> frames, double bpm, double phaseMs)
+        private static double detectDownbeatPhase(IReadOnlyList<Frame> frames, double bpm, double phaseMs,
+                                                  out DownbeatDiagnostics? diagnostics)
         {
             const int beats_per_bar = 4;
 
+            diagnostics = null;
             int n = frames.Count;
 
             if (n < 16 || bpm <= 0)
@@ -1878,8 +2213,183 @@ namespace OsuPlayer.Game.Music.BeatSync
             // 第一拍，osu! 谱面的首条红线（评估真值）同样落在第一个音上 —— 详细理由与实测记录见
             // <see cref="firstOnsetAnchorOffset"/> 的文档。落点夹在两拍之间（弱起/前奏音型）时返回
             // -1，交给下面的结构线索。
-            int anchorOffset = firstOnsetAnchorOffset(buildOnsetEnvelope(frames), phase, period, beats_per_bar);
+            double[] onset = buildOnsetEnvelope(frames);
 
+            // 锚点用低频包络（30..280Hz）优先：歌曲的前奏起音常常是踩镲/吉他扫弦这种高音弱拍音型，
+            // 全频带锚点会把小节原点顶到它的前一拍（用户样本里 23 首「相位对、小节错」中有 11 首
+            // 正好差 −1 拍）。低频开始的地方才是底鼓/贝斯，才更像用户放首条红线的地方；低频没有
+            // 可信起音时再退回全频带。
+            double[] anchorOnset = buildOnsetEnvelope(frames, low_band_top);
+            int anchorOffset = firstOnsetAnchorOffset(anchorOnset, phase, period, beats_per_bar);
+
+            if (anchorOffset < 0)
+                anchorOffset = firstOnsetAnchorOffset(onset, phase, period, beats_per_bar);
+
+            // 歌曲一开头就有声音时不要按「第一个起音」定原点：用户样本上实测这样会把大量首拍 >0
+            // 的歌曲（前奏第一拍就是弱起）顶偏一拍，小节命中 85 → 69，已撤销。
+
+            // 弱起（anacrusis）修正：如果锚点那一拍的起音明显弱于下一拍（≥1.5 倍），说明第一个音
+            // 是弱起而不是小节第一拍，把原点推到下一拍。四拍律动里底鼓/贝斯在 1 和 3 通常同强，
+            // 1.5 倍的门槛不会把 normal 的四拍图案误判成弱起。
+            if (anchorOffset >= 0)
+            {
+                int firstOnset = firstSignificantOnset(anchorOnset);
+
+                if (firstOnset >= 0)
+                {
+                    double here = peakAt(anchorOnset, firstOnset);
+                    double nextBeat = peakAt(anchorOnset, firstOnset + period);
+
+                    if (nextBeat >= here * 1.5)
+                        anchorOffset = (anchorOffset + 1) % beats_per_bar;
+                }
+            }
+
+            // 诊断：首起音本身作为相位候选时的落点（相对网格原点的模一拍残差），以及网格相位与
+            // 「半拍偏移」相位在两套包络上的解释力。用于离线判断「首拍是否更可能落在首起音上」
+            // 与「半拍误锁能否用低频/全频分数检出」，不参与运行时决策。
+            int lowFirstFrame = firstSignificantOnset(anchorOnset);
+            int fullFirstFrame = firstSignificantOnset(onset);
+            double onsetResidualLow = lowFirstFrame >= 0
+                ? wrapPeriod(lowFirstFrame - phase, period) / hopRate * 1000
+                : -1;
+            double onsetResidualFull = fullFirstFrame >= 0
+                ? wrapPeriod(fullFirstFrame - phase, period) / hopRate * 1000
+                : -1;
+            double halfPhase = wrapPeriod(phase + period / 2, period);
+            // [低频@这里, 低频@半拍, 全频@这里, 全频@半拍] × (整首, 16s, 30s, 60s)
+            var halfScores = new double[16];
+
+            int[] scoreEnds =
+            {
+                n - 1,
+                Math.Min(n - 1, Math.Max(1, (int)(hopRate * 16))),
+                Math.Min(n - 1, Math.Max(1, (int)(hopRate * 30))),
+                Math.Min(n - 1, Math.Max(1, (int)(hopRate * 60))),
+            };
+
+            for (int w = 0; w < scoreEnds.Length; w++)
+            {
+                int end = scoreEnds[w];
+                halfScores[w * 4 + 0] = gridOnsetScore(anchorOnset, phase, period, 0, end);
+                halfScores[w * 4 + 1] = gridOnsetScore(anchorOnset, halfPhase, period, 0, end);
+                halfScores[w * 4 + 2] = gridOnsetScore(onset, phase, period, 0, end);
+                halfScores[w * 4 + 3] = gridOnsetScore(onset, halfPhase, period, 0, end);
+            }
+
+            // 首起音所在小节的局部重音（低频），2 小节 × 4 拍位：用来判断首起音是不是弱起。
+            var localAccent = new double[beats_per_bar];
+
+            if (lowFirstFrame >= 0)
+            {
+                for (int o = 0; o < beats_per_bar; o++)
+                {
+                    double sum = 0;
+                    int count = 0;
+
+                    for (int j = 0; j < 8; j++)
+                    {
+                        int idx = (int)Math.Round(lowFirstFrame + (o + beats_per_bar * j) * period);
+
+                        if (idx >= 0 && idx < anchorOnset.Length)
+                        {
+                            sum += anchorOnset[idx];
+                            count++;
+                        }
+                    }
+
+                    localAccent[o] = count > 0 ? sum / count : 0;
+                }
+            }
+
+            // 训练出来的下拍模型（models/downbeat/weights.bin）给「四拍里哪一拍是 1」打分：单拍 20 维
+            // 特征按 ±8 拍拼成上下文，特征与训练导出（<see cref="ExtractBeatFeaturesAsync"/>）同源。
+            // 锚点与模型一致时直接采信锚点；不一致时优先模型 —— 用户样本里 23 首「相位对、小节错」
+            // 有 11 首是锚点整整偏了一拍，模型能纠回一部分；两者都没有才落到结构线索。
+            int contextBeats = DownbeatModel.InputDimension / DownbeatModel.base_feature_dim;
+            double? modelDownbeatMs = null;
+            int modelOffset = -1;
+            // 模型逐拍位平均概率：除了决定小节原点，还可以作为「拍网格是不是锁在反拍上」的判据，
+            // 所以不再只在锚点失效时才计算。
+            var modelMeans = new double[beats_per_bar];
+
+            if (DownbeatModel.IsAvailable && contextBeats > 0)
+            {
+                var perBeat = new double[beatCount][];
+
+                for (int m = 0; m < beatCount; m++)
+                {
+                    var f = new double[DownbeatModel.base_feature_dim];
+
+                    for (int k = 0; k < chroma_bins; k++)
+                        f[k] = chroma[m][k];
+
+                    for (int k = 0; k < band_count; k++)
+                        f[chroma_bins + k] = timbre[m][k];
+
+                    f[chroma_bins + band_count] = peakAt(onset, phase + m * period);
+                    perBeat[m] = f;
+                }
+
+                int half = contextBeats / 2;
+                var features = new double[beatCount][];
+
+                for (int m = 0; m < beatCount; m++)
+                {
+                    var f = new double[contextBeats * DownbeatModel.base_feature_dim];
+
+                    for (int j = 0; j < contextBeats; j++)
+                    {
+                        int src = Math.Clamp(m - half + j, 0, beatCount - 1);
+                        Array.Copy(perBeat[src], 0, f, j * DownbeatModel.base_feature_dim,
+                            DownbeatModel.base_feature_dim);
+                    }
+
+                    features[m] = f;
+                }
+
+                double[]? downbeatProbability = DownbeatModel.PredictDownbeat(features);
+
+                if (downbeatProbability is not null)
+                {
+                    var modelScore = new double[beats_per_bar];
+                    var modelCount = new int[beats_per_bar];
+
+                    for (int m = 1; m < beatCount; m++)
+                    {
+                        modelScore[m % beats_per_bar] += downbeatProbability[m];
+                        modelCount[m % beats_per_bar]++;
+                    }
+
+                    double modelBest = double.MinValue;
+
+                    for (int k = 0; k < beats_per_bar; k++)
+                    {
+                        if (modelCount[k] == 0)
+                            continue;
+
+                        double score = modelScore[k] / modelCount[k];
+                        modelMeans[k] = score;
+
+                        if (score > modelBest)
+                        {
+                            modelBest = score;
+                            modelOffset = k;
+                        }
+                    }
+
+                    double candidate = (phase + modelOffset * period) / hopRate * 1000;
+                    double bar = period * beats_per_bar / hopRate * 1000;
+
+                    while (candidate > 0)
+                        candidate -= bar;
+
+                    modelDownbeatMs = candidate;
+                }
+            }
+
+            // 模型只在锚点不可用（弱起/前奏音型）时接管：用户样本上锚点明显更准
+            // （小节 ±30ms 命中率 50.7% vs 模型 44%）；试过「不一致时用模型」，小节命中反而掉到 50/150。
             if (anchorOffset >= 0)
             {
                 double anchoredMs = (phase + anchorOffset * period) / hopRate * 1000;
@@ -1888,15 +2398,26 @@ namespace OsuPlayer.Game.Music.BeatSync
                 while (anchoredMs > 0)
                     anchoredMs -= anchoredBarMs;
 
+                diagnostics = new DownbeatDiagnostics(anchorOffset, modelOffset, modelMeans, structureScore,
+                    anchorOffset, "anchor", onsetResidualLow, onsetResidualFull, halfScores, localAccent);
                 return anchoredMs;
             }
 
+            if (modelDownbeatMs is not null)
+            {
+                diagnostics = new DownbeatDiagnostics(anchorOffset, modelOffset, modelMeans, structureScore,
+                    modelOffset, "model", onsetResidualLow, onsetResidualFull, halfScores, localAccent);
+                return modelDownbeatMs.Value;
+            }
+
             double[] finalScore = structureScore;
+            string source = "structure";
 
             // 结构有判别力时完全由它决定；只有整首都分辨不出结构时才退回低频重音 ——
             // 实测重音与 osu! 真值的一致率正好 1/4（等于瞎猜），混进来只会往噪声里加噪声。
             if (structureMax - structureMin < structure_flat_threshold)
             {
+                source = "accent";
                 double[] accent = buildAccentSalience(frames);
 
                 finalScore = new double[beats_per_bar];
@@ -1936,6 +2457,8 @@ namespace OsuPlayer.Game.Music.BeatSync
             while (downbeatMs > 0)
                 downbeatMs -= barMs;
 
+            diagnostics = new DownbeatDiagnostics(anchorOffset, modelOffset, modelMeans, structureScore,
+                bestOffset, source, onsetResidualLow, onsetResidualFull, halfScores, localAccent);
             return downbeatMs;
         }
 

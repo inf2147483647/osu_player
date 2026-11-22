@@ -12,6 +12,7 @@ using osu.Game.Graphics.Containers;
 using osu.Game.Graphics.UserInterface;
 using osu.Game.Graphics.UserInterfaceV2;
 using osu.Game.Overlays;
+using osu.Game.Overlays.Dialog;
 using osu.Game.Screens.Edit.Timing;
 using osuTK;
 using osuTK.Graphics;
@@ -54,6 +55,9 @@ namespace OsuPlayer.Game.Screens.Components
         [Resolved]
         private MusicPlayer player { get; set; } = null!;
 
+        [Resolved]
+        private IDialogOverlay dialogOverlay { get; set; } = null!;
+
         private readonly FillFlowContainer<TimingRow> rowFlow;
 
         /// <summary>下半部分的滚动视口；高度随画布高度变化（见 <see cref="Update"/>）。</summary>
@@ -62,6 +66,7 @@ namespace OsuPlayer.Game.Screens.Components
         private readonly FormTextBox timeBox;
         private readonly RoundedButton useCurrentTimeButton;
         private readonly OsuPlayerButton deleteButton;
+        private readonly OsuPlayerButton deleteManualButton;
         private readonly OsuCheckbox? timingCardCheckbox;
         private readonly TimingAdjustmentControl offsetControl;
         private readonly TimingAdjustmentControl bpmControl;
@@ -248,6 +253,16 @@ namespace OsuPlayer.Game.Screens.Components
                 Action = deleteSelected,
             };
 
+            // 删除整首歌的手动 timing（不可恢复），随后按模型重新分析音频。
+            deleteManualButton = new OsuPlayerButton
+            {
+                Width = 240,
+                Height = 40,
+                Text = "删除手动 Timing",
+                BackgroundColour = new Color4(202, 32, 32, 255),
+                Action = confirmDeleteManualTiming,
+            };
+
             var stopButton = new InlineIconButton(FontAwesome.Solid.Stop, Anchor.TopLeft)
             {
                 Action = () =>
@@ -421,6 +436,7 @@ namespace OsuPlayer.Game.Screens.Components
                                     Text = "在当前位置新增 Timing",
                                     Action = addTiming,
                                 },
+                                deleteManualButton,
                                 new OsuTextFlowContainer(t => t.Font = t.Font.With(size: 14))
                                 {
                                     RelativeSizeAxes = Axes.X,
@@ -559,6 +575,9 @@ namespace OsuPlayer.Game.Screens.Components
 
             if (Math.Abs(bodyScroll.Height - bodyHeight) > 0.5f)
                 bodyScroll.Height = bodyHeight;
+
+            // 只有当前歌曲确实保存过手动 timing 时才允许删除。
+            deleteManualButton.Enabled.Value = player.HasTimingOverride(openedForHash);
         }
 
         protected override void PopIn()
@@ -822,6 +841,52 @@ namespace OsuPlayer.Game.Screens.Components
             => deleteButton.Enabled.Value = editing
                                             && lines.Count > 1
                                             && !(lines[selectedIndex].Uninherited && lines.Count(l => l.Uninherited) <= 1);
+
+        /// <summary>
+        /// 删除整首歌的手动 timing 前先弹 osu! 原生确认框：删除不可恢复，
+        /// 确认后清空记忆并让节拍源重新按模型分析音频。
+        /// </summary>
+        private void confirmDeleteManualTiming()
+        {
+            if (!isStillCurrent())
+                return;
+
+            if (!player.HasTimingOverride(openedForHash))
+            {
+                AppLog.Ui.Add("timing 编辑：当前歌曲没有手动 timing，跳过删除");
+                return;
+            }
+
+            string message = $"将删除《{subtitle.Text}》保存的全部手动 timing。\n"
+                             + "删除后不可恢复，会重新分析音频并恢复为模型判定的 timing。";
+
+            dialogOverlay.Push(new ConfirmDialog(message, deleteManualTiming)
+            {
+                HeaderText = "删除手动 Timing",
+                BodyText = message,
+                Icon = FontAwesome.Solid.Trash,
+                Buttons = new PopupDialogButton[]
+                {
+                    new PopupDialogDangerousButton
+                    {
+                        Text = "删除",
+                        Action = deleteManualTiming,
+                    },
+                    new PopupDialogCancelButton
+                    {
+                        Text = "取消",
+                    },
+                },
+            });
+        }
+
+        private void deleteManualTiming()
+        {
+            AppLog.Ui.Add("timing 编辑：确认删除手动 timing（不可恢复），恢复为模型判定", LogLevel.Important);
+
+            player.ClearTimingFor(openedForHash);
+            Hide();
+        }
 
         /// <summary>Publishes the edited timeline; refuses edits once the song has moved on.</summary>
         private void publish()

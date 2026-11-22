@@ -231,6 +231,15 @@ namespace OsuPlayer.Game.NetEase
             return NetEaseMapper.RecommendedPlaylists(response);
         }
 
+        /// <summary>排行榜列表（/weapi/toplist/detail），未登录也可读。</summary>
+        public async Task<IReadOnlyList<RankInfo>> GetToplistsAsync(CancellationToken cancellationToken = default)
+        {
+            JObject response = await client.PostAsync("/weapi/toplist/detail", new JObject(),
+                cancellationToken).ConfigureAwait(false);
+
+            return NetEaseMapper.Toplists(response);
+        }
+
         public async Task<IReadOnlyList<SongInfo>> GetPlaylistTracksAsync(string id,
             CancellationToken cancellationToken = default)
         {

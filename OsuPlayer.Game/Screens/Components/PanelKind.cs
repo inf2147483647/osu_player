@@ -6,6 +6,7 @@ namespace OsuPlayer.Game.Screens.Components
         Local,
         Search,
         Recommend,
+        Ranking,
         PersonalFm,
         Liked,
         History,

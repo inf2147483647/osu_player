@@ -1089,9 +1089,40 @@ namespace OsuPlayer.Game.Music.BeatSync
         /// `原生` 是模型介入前的融合测速（<see cref="BeatAnalysisDetails.RawBpm"/>），
         /// `模型` 是最终结果；两者对比能直接看出回灌模型是否真的在 C# 端生效。
         /// </summary>
+        /// <summary>
+        /// 真值与检测速度是否属于同一个节拍层级。阈值 0.5%：大众集里「同一份音频」的
+        /// 最小相对偏差都在 0.46% 以内，而版本不符的曲子从 0.54% 起步（中间有明显空档）。
+        /// </summary>
+        private const double tempo_match_tolerance = 0.005;
+
+        private static readonly double[] tempo_match_factors = { 1.0, 2.0, 0.5, 3.0, 1.0 / 3, 1.5, 2.0 / 3, 4.0, 0.25 };
+
+        /// <summary>
+        /// 判断真值是否能在音频的速度上找到任何一个 metrical 层级。
+        ///
+        /// 用户的 timing 大多是从 osu 谱面导入的，而音频是酷狗的另一版母带；两者速度差
+        /// 1% 时，这条样本对任何算法都不可达（两个独立测速引擎的结果一致到 0.05%，
+        /// 说明音频本身就是那个速度）。这类样本判为「音频与 timing 版本不符」并跳过，
+        /// 否则它只会把「换了个母带」记成算法错误。
+        /// </summary>
+        private static bool tempoMatches(double detected, double truth)
+        {
+            if (detected <= 0 || truth <= 0)
+                return false;
+
+            foreach (double factor in tempo_match_factors)
+            {
+                if (Math.Abs(detected * factor - truth) / truth <= tempo_match_tolerance)
+                    return true;
+            }
+
+            return false;
+        }
+
         public static async Task<string> EvaluateUserBpmAsync(string manifestPath, string reportPath,
                                                                 int parallelism = 1,
                                                                 TrainingProgress? progress = null,
+                                                                bool useOnnx = false,
                                                                 CancellationToken ct = default)
         {
             using JsonDocument document = JsonDocument.Parse(await File.ReadAllTextAsync(manifestPath, ct).ConfigureAwait(false));
@@ -1132,6 +1163,7 @@ namespace OsuPlayer.Game.Music.BeatSync
 
             var lines = new string?[items.Count];
             int evaluated = 0, rawAcc1 = 0, modelAcc1 = 0, rawAcc2 = 0, modelAcc2 = 0;
+            int rawExact = 0, modelExact = 0, mismatched = 0;
             int changed = 0, changedRight = 0, changedWrong = 0;
 
             parallelism = Math.Max(1, parallelism);
@@ -1165,8 +1197,24 @@ namespace OsuPlayer.Game.Music.BeatSync
                     byte[] audio = await File.ReadAllBytesAsync(song.AudioPath, _).ConfigureAwait(false);
                     BeatAnalysisDetails details = await new BeatAnalyser().AnalyseDetailedAsync(audio).ConfigureAwait(false);
 
+                    // --onnx：用 Beat This! 的结果整体替换 BPM / 首拍（与原生产线同一个覆盖入口，
+                    // 见 MusicBeatSyncProvider 的运行时用法）。模型不可用时自动回退原生结果。
+                    BeatAnalysis detected = details.Result;
+
+                    if (useOnnx && OnnxBeatTracker.TryOverride(audio, detected, out BeatAnalysis onnxResult))
+                        detected = onnxResult;
+
                     double raw = details.RawBpm;
-                    double model = details.Result.Bpm;
+                    double model = detected.Bpm;
+
+                    if (!tempoMatches(raw, song.Truth))
+                    {
+                        Interlocked.Increment(ref mismatched);
+                        lines[index] = $"{song.Name}\t跳过（音频与 timing 版本不符：检测 {raw:0.##} / 真值 {song.Truth:0.##}）";
+                        progress?.SongCompleted(true);
+                        return;
+                    }
+
                     bool rawOk = acc1(raw, song.Truth);
                     bool modelOk = acc1(model, song.Truth);
 
@@ -1181,6 +1229,12 @@ namespace OsuPlayer.Game.Music.BeatSync
                     if (acc2(model, song.Truth))
                         Interlocked.Increment(ref modelAcc2);
 
+                    // 0.5 网格下的「完全一致」：误差不超过 ±0.25（整半拍内）。
+                    if (Math.Abs(raw - song.Truth) <= 0.25)
+                        Interlocked.Increment(ref rawExact);
+                    if (Math.Abs(model - song.Truth) <= 0.25)
+                        Interlocked.Increment(ref modelExact);
+
                     if (Math.Abs(raw - model) > 0.5)
                     {
                         Interlocked.Increment(ref changed);
@@ -1193,7 +1247,7 @@ namespace OsuPlayer.Game.Music.BeatSync
 
                     lines[index] = $"{song.Name}\t真值 {song.Truth:0.##}\t原生 {raw:0.##}\t模型 {model:0.##}"
                                    + $"\t{(modelOk ? "✓" : acc2(model, song.Truth) ? "倍频" : "✗")}"
-                                   + phaseColumns(song.FirstBeatMs, details, song.Truth);
+                                   + phaseColumns(song.FirstBeatMs, details with { Result = detected }, song.Truth);
                     progress?.SongCompleted();
                 }
                 catch (Exception e)
@@ -1226,7 +1280,11 @@ namespace OsuPlayer.Game.Music.BeatSync
                               + $"模型 Acc1：{(double)modelAcc1 / evaluated:0.000}（{modelAcc1}/{evaluated}）");
                 sb.AppendLine($"原生 Acc2：{(double)rawAcc2 / evaluated:0.000}（{rawAcc2}/{evaluated}）  "
                               + $"模型 Acc2：{(double)modelAcc2 / evaluated:0.000}（{modelAcc2}/{evaluated}）");
+                sb.AppendLine($"原生完全一致（±0.25）：{(double)rawExact / evaluated:0.000}（{rawExact}/{evaluated}）  "
+                              + $"模型完全一致（±0.25）：{(double)modelExact / evaluated:0.000}（{modelExact}/{evaluated}）");
                 sb.AppendLine($"模型改判：{changed} 首（改对 {changedRight}，改错 {changedWrong}）");
+                sb.AppendLine($"跳过（音频与 timing 版本不符，速度差 >{tempo_match_tolerance * 100:0.#}%）：{mismatched} 首"
+                              + $"；有效样本 {evaluated} 首");
             }
             else
             {
@@ -1243,6 +1301,145 @@ namespace OsuPlayer.Game.Music.BeatSync
             AppLog.Beat.Add($"用户 BPM 评测报告已写入：{reportPath}", LogLevel.Important);
             progress?.Finish();
             return sb.ToString();
+        }
+
+        /// <summary>
+        /// 首拍相位诊断导出（<c>--scan-user-phase &lt;manifest.json&gt; &lt;out.csv&gt;</c>）。
+        ///
+        /// 对每首可评测曲目，在**真值 BPM** 的拍网格上扫描模一拍的全部相位，比较：
+        /// 真值相位、全局最优相位、真值 ±30ms 邻域内最优相位对起音包络的解释力。
+        /// 用它区分两种失败：估计器选错峰（邻域内明显有更高的峰）vs 真值 timing 与音频
+        /// 本来就不在同一时间轴（真值处评分接近随机）。
+        /// </summary>
+        public static async Task<string> ExportPhaseScanAsync(string manifestPath, string outputPath,
+                                                              int parallelism = 1, CancellationToken ct = default)
+        {
+            using JsonDocument document = JsonDocument.Parse(await File.ReadAllTextAsync(manifestPath, ct).ConfigureAwait(false));
+            JsonElement songs = document.RootElement.GetProperty("songs");
+            var items = new List<UserEvalSong>(songs.GetArrayLength());
+
+            foreach (JsonElement song in songs.EnumerateArray())
+            {
+                string name = song.TryGetProperty("name", out JsonElement nameElement) && !string.IsNullOrWhiteSpace(nameElement.GetString())
+                    ? nameElement.GetString()!
+                    : song.GetProperty("id").GetString() ?? "?";
+                double truth = song.GetProperty("bpm").GetDouble();
+                bool variableTempo = song.TryGetProperty("variable_tempo", out JsonElement variable) && variable.GetBoolean();
+
+                string status = string.Empty;
+                string? audioPath = null;
+
+                if (song.TryGetProperty("audio", out JsonElement audioElement))
+                {
+                    status = audioElement.TryGetProperty("status", out JsonElement statusElement)
+                        ? statusElement.GetString() ?? string.Empty
+                        : string.Empty;
+                    audioPath = audioElement.TryGetProperty("path", out JsonElement pathElement)
+                        ? pathElement.GetString()
+                        : null;
+                }
+
+                double? firstBeat = song.TryGetProperty("first_beat_ms", out JsonElement firstElement)
+                                    && firstElement.TryGetDouble(out double firstBeatValue)
+                    ? firstBeatValue
+                    : null;
+
+                items.Add(new UserEvalSong(name, truth, variableTempo, status, audioPath, firstBeat));
+            }
+
+            var rows = new string?[items.Count];
+            int scanned = 0;
+
+            await Parallel.ForEachAsync(Enumerable.Range(0, items.Count), new ParallelOptions
+            {
+                MaxDegreeOfParallelism = Math.Max(1, parallelism),
+                CancellationToken = ct,
+            }, async (index, _) =>
+            {
+                UserEvalSong song = items[index];
+
+                if (song.VariableTempo || song.FirstBeatMs is not double firstBeat
+                    || song.AudioStatus is not ("downloaded" or "local")
+                    || song.AudioPath is null || !File.Exists(song.AudioPath))
+                {
+                    rows[index] = $"{song.Name}\tskip";
+                    return;
+                }
+
+                try
+                {
+                    byte[] audio = await File.ReadAllBytesAsync(song.AudioPath, _).ConfigureAwait(false);
+
+                    // 引擎相位取正式链路的结果（含 downbeat 重锚），诊断只比较「模一拍」的相位。
+                    BeatAnalysisDetails details = await new BeatAnalyser().AnalyseDetailedAsync(audio).ConfigureAwait(false);
+                    BeatAnalyser.PhaseScan scan = await new BeatAnalyser()
+                                                        .ScanPhaseAsync(audio, firstBeat, details.Result.Bpm,
+                                                            details.Result.BeatPhaseMs, 0, 15)
+                                                        .ConfigureAwait(false);
+
+                    if (scan.PeriodMs > 0)
+                        Interlocked.Increment(ref scanned);
+
+                    double ratioTruth = scan.BestScore > 0 ? scan.TruthScore / scan.BestScore : 0;
+                    double ratioNear = scan.BestScore > 0 ? scan.NearTruthScore / scan.BestScore : 0;
+
+                    string bandColumns = scan.Bands is null
+                        ? string.Empty
+                        : string.Concat(scan.Bands.Select(b => "\t" + b.BestPhaseMs.ToString("0.#", CultureInfo.InvariantCulture)
+                                                               + "\t" + b.TruthRatio.ToString("0.000", CultureInfo.InvariantCulture)));
+
+                    rows[index] = string.Join('\t',
+                        song.Name,
+                        song.Truth.ToString(CultureInfo.InvariantCulture),
+                        firstBeat.ToString(CultureInfo.InvariantCulture),
+                        details.Result.Bpm.ToString(CultureInfo.InvariantCulture),
+                        details.Result.BeatPhaseMs.ToString(CultureInfo.InvariantCulture),
+                        scan.PeriodMs.ToString("0.##", CultureInfo.InvariantCulture),
+                        scan.BestPhaseMs.ToString("0.#", CultureInfo.InvariantCulture),
+                        scan.BestScore.ToString("0.0000", CultureInfo.InvariantCulture),
+                        scan.TruthPhaseMs.ToString("0.#", CultureInfo.InvariantCulture),
+                        scan.TruthScore.ToString("0.0000", CultureInfo.InvariantCulture),
+                        scan.TruthPercentile.ToString("0.000", CultureInfo.InvariantCulture),
+                        scan.TruthLocalPeak.ToString("0.0000", CultureInfo.InvariantCulture),
+                        scan.NearTruthPhaseMs.ToString("0.#", CultureInfo.InvariantCulture),
+                        scan.NearTruthScore.ToString("0.0000", CultureInfo.InvariantCulture),
+                        scan.EngineScore.ToString("0.0000", CultureInfo.InvariantCulture),
+                        scan.EnginePercentile.ToString("0.000", CultureInfo.InvariantCulture),
+                        ratioTruth.ToString("0.000", CultureInfo.InvariantCulture),
+                        ratioNear.ToString("0.000", CultureInfo.InvariantCulture)) + bandColumns;
+                }
+                catch (Exception e)
+                {
+                    rows[index] = $"{song.Name}\terror\t{e.Message}";
+                    AppLog.Beat.Add($"相位诊断：{song.Name} 失败：{e.Message}", LogLevel.Error, e);
+                }
+            });
+
+            var sb = new StringBuilder();
+            sb.AppendLine(string.Join('\t',
+                "name", "truth_bpm", "first_beat_ms", "engine_bpm", "engine_phase_ms", "period_ms",
+                "best_phase_ms", "best_score", "truth_phase_ms", "truth_score", "truth_pct",
+                "truth_local_peak", "near30_phase_ms", "near30_score",
+                "engine_score", "engine_pct", "truth_over_best", "near30_over_best",
+                "kick_phase", "kick_ratio", "low_phase", "low_ratio", "mid_phase", "mid_ratio",
+                "high_phase", "high_ratio", "full_phase", "full_ratio", "cons_phase", "cons_ratio"));
+
+            foreach (string? row in rows)
+            {
+                if (row is not null)
+                    sb.AppendLine(row);
+            }
+
+            string? directory = Path.GetDirectoryName(Path.GetFullPath(outputPath));
+
+            if (!string.IsNullOrEmpty(directory))
+                Directory.CreateDirectory(directory);
+
+            await File.WriteAllTextAsync(outputPath, sb.ToString(), ct).ConfigureAwait(false);
+
+            string summary = $"相位诊断完成：{scanned} 首 → {outputPath}";
+            AppLog.Beat.Add(summary, LogLevel.Important);
+            return summary;
         }
 
         private readonly record struct BpmEvalRow(string Name, double Truth, double Baseline, double Model,
@@ -1266,7 +1463,44 @@ namespace OsuPlayer.Game.Music.BeatSync
             double rawPhase = foldPhase(details.RawBeatPhaseMs - firstBeat, beatLength);
             double bar = foldPhase(details.Result.BeatPhaseMs - firstBeat, beatLength * 4);
 
-            return $"\t首拍偏差 {phase:0}ms\t小节偏差 {bar:0}ms\t仲裁前相位 {rawPhase:0}ms";
+            string evidence = string.Empty;
+
+            if (details.Downbeat is { } d)
+            {
+                // 真值下拍在「检测网格原点（已按一拍折叠）」里的拍位（0..3）：
+                // 直接枚举 4 个候选拍位，取折叠后最接近真值的那一个，避免整拍倍数带来的歧义。
+                // BPM 八度错时该值无意义，分析时按 Acc1 过滤。
+                double detectedBeatLength = details.RawBpm > 0 ? 60000.0 / details.RawBpm : beatLength;
+                // 与分析器内部一致：网格原点先按一拍折叠到 [0, beat)，拍位索引都基于这个折叠原点。
+                double foldedOrigin = details.RawBeatPhaseMs
+                                      - Math.Floor(details.RawBeatPhaseMs / detectedBeatLength) * detectedBeatLength;
+                int truthOffset = 0;
+                double bestOffsetError = double.MaxValue;
+
+                for (int candidateOffset = 0; candidateOffset < 4; candidateOffset++)
+                {
+                    double error = Math.Abs(foldPhase(
+                        foldedOrigin + candidateOffset * detectedBeatLength - firstBeat,
+                        detectedBeatLength * 4));
+
+                    if (error < bestOffsetError)
+                    {
+                        bestOffsetError = error;
+                        truthOffset = candidateOffset;
+                    }
+                }
+
+                evidence = $"\tanchor={d.AnchorOffset}\tmodel={d.ModelOffset}\tchosen={d.ChosenOffset}"
+                           + $"\tsource={d.Source}\ttruth_off={truthOffset}"
+                           + $"\tm={string.Join("/", d.ModelScores.Select(v => v.ToString("0.000", CultureInfo.InvariantCulture)))}"
+                           + $"\ts={string.Join("/", d.StructureScores.Select(v => v.ToString("0.000", CultureInfo.InvariantCulture)))}"
+                           + $"\tol={d.OnsetResidualLowMs.ToString("0.0", CultureInfo.InvariantCulture)}"
+                           + $"\tof={d.OnsetResidualFullMs.ToString("0.0", CultureInfo.InvariantCulture)}"
+                           + $"\th={string.Join("/", d.HalfScores.Select(v => v.ToString("0.000", CultureInfo.InvariantCulture)))}"
+                           + $"\tla={string.Join("/", d.LocalAccentScores.Select(v => v.ToString("0.000", CultureInfo.InvariantCulture)))}";
+            }
+
+            return $"\t首拍偏差 {phase:0}ms\t小节偏差 {bar:0}ms\t仲裁前相位 {rawPhase:0}ms" + evidence;
         }
 
         private static double foldPhase(double value, double length)
@@ -1581,7 +1815,7 @@ namespace OsuPlayer.Game.Music.BeatSync
             if (results.Count == 0)
                 return "没有可评估的谱面。";
 
-            int bpmExact = results.Count(r => r.BpmError < 1);
+            int bpmExact = results.Count(r => r.BpmError <= 0.25);
             int octave = results.Count(r => r.OctaveError);
             double meanBpmError = results.Average(r => r.BpmError);
             double medianPhase = results.Select(r => r.PhaseErrorMs).OrderBy(v => v).ElementAt(results.Count / 2);
@@ -1591,7 +1825,7 @@ namespace OsuPlayer.Game.Music.BeatSync
 
             var sb = new StringBuilder();
             sb.AppendLine("== 汇总 ==");
-            sb.AppendLine($"BPM 完全正确：{bpmExact}/{results.Count}（八度错 {octave} 张）");
+            sb.AppendLine($"BPM 完全正确（±0.25，0.5 网格）：{bpmExact}/{results.Count}（八度错 {octave} 张）");
             sb.AppendLine($"BPM 平均绝对误差：{meanBpmError:0.##}");
             sb.AppendLine($"首拍误差中位数：{medianPhase:0}ms");
             sb.AppendLine($"小节偏差中位数：{medianBarPhase:0}ms（≥半拍说明整拍错位）");

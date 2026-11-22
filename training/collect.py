@@ -161,6 +161,14 @@ def main() -> int:
             }
         )
 
+    # 导入过的手动 timing 也要保留：本地状态里没有的条目直接从旧清单续上，
+    # 否则跑一次 sync_user.py 就会把导入的曲目冲掉。
+    local_ids = {item["id"] for item in entries}
+
+    for song_id, item in previous.items():
+        if song_id not in local_ids:
+            entries.append(item)
+
     entries.sort(key=lambda item: item["id"])
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
 

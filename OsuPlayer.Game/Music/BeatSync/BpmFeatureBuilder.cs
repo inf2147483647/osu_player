@@ -35,7 +35,7 @@ namespace OsuPlayer.Game.Music.BeatSync
         public const int MaxCandidates = 20;
         public const double MinCandidateSeparation = 3.0;
         public const int CandidatePeaks = 5;
-        public const int FeatureCount = 18;
+        public const int FeatureCount = 20;
 
         private const double low_band_hz = 200;
         private const double chroma_low_hz = 90;
@@ -50,6 +50,7 @@ namespace OsuPlayer.Game.Music.BeatSync
         public static readonly double[] MetricalRatios = { 0.25, 1.0 / 3, 0.5, 2.0 / 3, 1.5, 2.0, 3.0, 4.0 };
 
         private const int peaks_min_distance_bins = 8; // round(4.0 / BpmStep)
+        private const int refine_search_bins = 4;    // 抛物线细化时向两侧搜索的网格数
 
         public static double BpmAt(int index) => BpmMin + index * BpmStep;
 
@@ -424,20 +425,42 @@ namespace OsuPlayer.Game.Music.BeatSync
         }
 
         /// <summary>
-        /// 候选吸附到最近的网格点。Python 端扫描过抛物线细化（USE_REFINE），结论是反而降召回，
-        /// 所以两侧都关掉，保持候选落在网格上。
+        /// 候选峰位抛物线细化：自相关峰在 0.5 BPM 网格上是离散的，取整到整数真值时
+        /// 0.5 的偏差会让取整方向随机，所以先把峰位还原到亚网格精度。
+        /// 与 Python 的 <c>refine_bpm</c>（USE_REFINE=True）逐行一致。
         /// </summary>
         private static double RefineBpm(double[] salience, double bpm)
         {
             if (bpm < BpmMin || bpm > BpmMax)
                 return bpm;
 
-            int index = (int)Math.Round((bpm - BpmMin) / BpmStep);
-            index = Math.Clamp(index, 0, salience.Length - 1);
-            return BpmAt(index);
+            int center = (int)Math.Round((bpm - BpmMin) / BpmStep);
+            center = Math.Clamp(center, 0, salience.Length - 1);
+            int lo = Math.Max(0, center - refine_search_bins);
+            int hi = Math.Min(salience.Length - 1, center + refine_search_bins);
+            int best = lo;
+
+            for (int i = lo; i <= hi; i++)
+            {
+                if (salience[i] > salience[best])
+                    best = i;
+            }
+
+            if (best <= 0 || best >= salience.Length - 1)
+                return BpmAt(best);
+
+            double y1 = salience[best - 1], y2 = salience[best], y3 = salience[best + 1];
+            double denom = y1 - 2 * y2 + y3;
+
+            if (Math.Abs(denom) < 1e-12)
+                return BpmAt(best);
+
+            double delta = 0.5 * (y1 - y3) / denom;
+            delta = Math.Clamp(delta, -0.5, 0.5);
+            return BpmAt(best) + delta * BpmStep;
         }
 
-        /// <summary>逐候选 18 维特征，按候选顺序拼成一段连续的 float（供 ONNX 输入）。</summary>
+        /// <summary>逐候选 20 维特征，按候选顺序拼成一段连续的 float（供 ONNX 输入）。</summary>
         public static float[] Features(double[] salience, IReadOnlyList<double> candidates, RhythmFeatures rhythm)
         {
             var features = new float[candidates.Count * FeatureCount];
@@ -512,6 +535,12 @@ namespace OsuPlayer.Game.Music.BeatSync
                 double changeHalf = meanChromaChange(rhythm, bpm * 0.5);
                 features[index + 16] = (float)ratio(changeSelf, changeDouble);
                 features[index + 17] = (float)ratio(changeSelf, changeHalf);
+
+                // 奇偶拍交替：候选若被抬高一倍，真正的拍只落在每隔一个候选拍上，
+                // 「隔拍才有能量」这一点会直接体现在奇偶拍的均值差上；候选若是真节拍，
+                // 每拍都有能量，交替度低。低频（kick/bass）上的交替尤其干净。
+                features[index + 18] = (float)beatAlternation(rhythm.Onset, rhythm.Fps, bpm);
+                features[index + 19] = (float)beatAlternation(rhythm.LowOnset, rhythm.Fps, bpm);
             }
 
             return features;
@@ -562,6 +591,70 @@ namespace OsuPlayer.Game.Music.BeatSync
             }
 
             return count > 0 ? sum / count : 0;
+        }
+
+        /// <summary>
+        /// 候选拍网格上的奇偶拍交替度（0 = 每拍一样强，1 = 隔拍才有能量）。
+        ///
+        /// 相位未知，所以在一个拍内扫相位，取交替度最大的那个相位 —— 对齐到真正的拍点
+        /// 才能看到交替。每拍按 ±(拍长/24) 帧取局部峰值，容忍起音包络的几帧抖动。
+        /// </summary>
+        private static double beatAlternation(double[] onset, double fps, double bpm)
+        {
+            if (bpm <= 0 || fps <= 0 || onset.Length < 16)
+                return 0;
+
+            double lag = 60.0 * fps / bpm;
+
+            if (lag < 3.0)
+                return 0;
+
+            int lagFrames = (int)Math.Round(lag);
+            int pairs = (onset.Length - 1) / (2 * lagFrames);
+
+            if (pairs < 2)
+                return 0;
+
+            int tolerance = Math.Max(1, lagFrames / 24);
+            int phaseStep = Math.Max(1, lagFrames / 16);
+            double best = 0;
+
+            for (int phase = 0; phase < lagFrames; phase += phaseStep)
+            {
+                double even = 0, odd = 0;
+
+                for (int k = 0; k < pairs; k++)
+                {
+                    even += peakAround(onset, phase + 2 * k * lagFrames, tolerance);
+                    odd += peakAround(onset, phase + (2 * k + 1) * lagFrames, tolerance);
+                }
+
+                if (even + odd < 1e-9)
+                    continue;
+
+                double contrast = Math.Abs(even - odd) / (even + odd);
+
+                if (contrast > best)
+                    best = contrast;
+            }
+
+            return best;
+        }
+
+        /// <summary>下标附近 ±tolerance 帧内的最大值（起音尖峰对帧相位敏感）。</summary>
+        private static double peakAround(double[] values, int index, int tolerance)
+        {
+            int lo = Math.Max(0, index - tolerance);
+            int hi = Math.Min(values.Length - 1, index + tolerance);
+            double best = 0;
+
+            for (int i = lo; i <= hi; i++)
+            {
+                if (values[i] > best)
+                    best = values[i];
+            }
+
+            return best;
         }
 
         #region FFT

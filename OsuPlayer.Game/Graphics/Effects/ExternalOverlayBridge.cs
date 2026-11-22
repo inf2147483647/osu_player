@@ -171,6 +171,12 @@ namespace OsuPlayer.Game.Graphics.Effects
                     ["k"] = e.Kiai,
                     ["a"] = e.Amplitude,
                     ["d"] = e.Downbeat,
+                    // 下一拍还有多久（毫秒）以及它是否为小节首拍：子进程用它在下一拍到来前提前播放，
+                    // 抵消 IPC + UI 队列 + 音频输出缓冲的固定延迟。
+                    ["u"] = e.TimeUntilNextBeat,
+                    ["nd"] = e.NextDownbeat,
+                    // QPC 时间戳：子进程的 Stopwatch 与之同源，用绝对时间排程可以绕开它自己的 UI 队列延迟。
+                    ["ts"] = Stopwatch.GetTimestamp(),
                 }.ToString(Formatting.None));
             };
         }

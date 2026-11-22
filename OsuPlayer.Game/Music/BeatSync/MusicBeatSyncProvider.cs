@@ -107,6 +107,12 @@ namespace OsuPlayer.Game.Music.BeatSync
 
                 if (player.CurrentSong.Value?.Timing is { Lines.Count: > 0 } edited)
                     publishMapTiming(edited);
+                else
+                {
+                    // 手动 timing 被删除：没有可发布的时间轴了，重新按模型分析音频。
+                    AppLog.Beat.Add("手动 timing 已移除，重新按模型分析当前曲目。", LogLevel.Important);
+                    beginAnalysis();
+                }
             }
 
             IsKiaiActive.Value = ControlPoints?.EffectPointAt(((IBeatSyncProvider)this).Clock.CurrentTime).KiaiMode ?? false;

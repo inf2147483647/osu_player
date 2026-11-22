@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Management;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Text.Json;
+using LibreHardwareMonitor.Hardware;
 using Microsoft.Win32;
 
 namespace OsuPlayer.Game.Logging
@@ -9,20 +11,23 @@ namespace OsuPlayer.Game.Logging
     /// <summary>
     /// 训练界面的机器信息采集：CPU 型号/逻辑线程、系统 CPU 占用、进程内存、CPU 温度。
     ///
-    /// 实现取舍（联网核对过）：
-    /// - CPU 占用：<c>GetSystemTimes</c> 取两次采样的 idle/kernel/user 差分，无第三方依赖；
-    ///   用 PerformanceCounter 需要额外包且首次读取延迟明显，不适合 1 秒级刷新。
-    /// - CPU 型号：注册表 <c>HARDWARE\DESCRIPTION\System\CentralProcessor\0</c>，与任务管理器同源。
-    /// - CPU 温度：Windows 没有通用 API，唯一不装驱动的方式是 WMI
-    ///   <c>root\WMI:MSAcpi_ThermalZoneTemperature</c>（单位 0.1K）。不少笔记本主板不暴露这个
-    ///   类，查询还会阻塞几十毫秒，所以放到后台线程、5 秒一次，失败两次后标记为不可用。
-    ///   需要更完整的读数（风扇/功耗/核心温度）只能引入 LibreHardwareMonitor 并加载内核驱动
-    ///   （要管理员权限），不适合直接塞进播放器。
+    /// 温度按四个来源依次尝试，取到值就停：
+    /// 1. LibreHardwareMonitor（与 SystemMonitor 项目同一方案）：读 CPU Package / 核心温度，
+    ///    最准，但需要 PawnIO 内核驱动，只有管理员权限能加载；普通权限下传感器值为 null。
+    /// 2. SystemMonitor 项目暴露的本地接口 <c>http://127.0.0.1:52081/api/temperature</c>：
+    ///    那个插件若以管理员身份运行，播放器即使不提权也能拿到核心温度。
+    /// 3. WMI <c>root\WMI:MSAcpi_ThermalZoneTemperature</c>（0.1K）。
+    /// 4. ACPI 热区性能计数器（普通权限可读，但读数是主板热区，明显低于核心温度）。
+    /// 3、4 都是免驱动途径，所以放在最后兜底。
+    ///
+    /// CPU 占用用 <c>GetSystemTimes</c> 差分；CPU 型号读注册表，与任务管理器同源。
     /// </summary>
     [SupportedOSPlatform("windows")]
     public sealed class SystemMonitor : IDisposable
     {
         private static readonly Process current = Process.GetCurrentProcess();
+
+        private static readonly HttpClient metricsClient = new() { Timeout = TimeSpan.FromMilliseconds(500) };
 
         private readonly string cpuName;
         private readonly object gate = new();
@@ -34,11 +39,15 @@ namespace OsuPlayer.Game.Logging
 
         private double cpuUsage;
         private double? temperature;
-        private bool temperatureIsAcpiZone;
+        private string? temperatureSource;
         private int temperatureFailures;
         private bool temperatureUnavailable;
         private bool temperatureSampling;
         private DateTime nextTemperatureSample = DateTime.MinValue;
+
+        private Computer? hardware;
+        private bool hardwareUnavailable;
+        private int hardwareNullReads;
 
         public SystemMonitor()
         {
@@ -70,15 +79,15 @@ namespace OsuPlayer.Game.Logging
         }
 
         /// <summary>
-        /// 温度是否来自 ACPI 热区（性能计数器）而不是 WMI 的 MSAcpi_ThermalZoneTemperature。
-        /// 前者普通权限可读，但读数是主板热区，可能明显低于 CPU 核心温度，界面要注明。
+        /// 温度来源，用于界面标注：「核心」= LibreHardwareMonitor / SystemMonitor 接口，
+        /// 「ACPI 热区」= 主板热区（可能明显低于核心温度）。
         /// </summary>
-        public bool TemperatureIsAcpiZone
+        public string? TemperatureSource
         {
             get
             {
                 lock (gate)
-                    return temperatureIsAcpiZone;
+                    return temperatureSource;
             }
         }
 
@@ -146,14 +155,14 @@ namespace OsuPlayer.Game.Logging
         {
             try
             {
-                (double? reading, bool acpiZone) = readWmiTemperature();
+                (double? reading, string source) = readTemperature();
 
                 lock (gate)
                 {
                     if (reading is double value)
                     {
                         temperature = value;
-                        temperatureIsAcpiZone = acpiZone;
+                        temperatureSource = source;
                         temperatureFailures = 0;
                     }
                     else if (++temperatureFailures >= 2)
@@ -177,13 +186,148 @@ namespace OsuPlayer.Game.Logging
             }
         }
 
-        private static (double? Value, bool AcpiZone) readWmiTemperature()
+        private (double? Value, string Source) readTemperature()
+        {
+            if (readHardwareTemperature() is double hardwareValue)
+                return (hardwareValue, "核心");
+
+            if (readSystemMonitorApiTemperature() is double apiValue)
+                return (apiValue, "SystemMonitor");
+
+            return readWmiTemperature();
+        }
+
+        /// <summary>
+        /// LibreHardwareMonitor：与 SystemMonitor 项目相同的读法，优先 CPU Package，其次
+        /// Core Average/Core Max，再次各核心最大值。驱动未加载时传感器值为 null。
+        /// </summary>
+        private double? readHardwareTemperature()
+        {
+            if (hardwareUnavailable)
+                return null;
+
+            try
+            {
+                if (hardware is null)
+                {
+                    var computer = new Computer { IsCpuEnabled = true };
+                    computer.Open();
+                    hardware = computer;
+                }
+
+                double? best = null;
+
+                foreach (IHardware item in hardware.Hardware)
+                {
+                    if (item.HardwareType != HardwareType.Cpu)
+                        continue;
+
+                    item.Update();
+
+                    foreach (IHardware sub in item.SubHardware)
+                        sub.Update();
+
+                    best ??= selectHardwareTemperature(item);
+                }
+
+                // 普通权限下 PawnIO 驱动装不上，传感器会一直返回 null；连续几次读不到就停用，
+                // 免得每 5 秒白跑一次硬件枚举。
+                if (best is null)
+                {
+                    if (++hardwareNullReads >= 3)
+                        hardwareUnavailable = true;
+                }
+                else
+                {
+                    hardwareNullReads = 0;
+                }
+
+                return best;
+            }
+            catch (Exception)
+            {
+                hardwareUnavailable = true;
+                return null;
+            }
+        }
+
+        private static double? selectHardwareTemperature(IHardware item)
+        {
+            var sensors = new List<ISensor>();
+            collectTemperatureSensors(item, sensors);
+
+            if (sensors.Count == 0)
+                return null;
+
+            ISensor? package = sensors.FirstOrDefault(sensor =>
+                sensor.Name.Contains("Package", StringComparison.OrdinalIgnoreCase));
+            if (package?.Value is { } packageValue)
+                return packageValue;
+
+            ISensor? average = sensors.FirstOrDefault(sensor =>
+                sensor.Name.Contains("Core Average", StringComparison.OrdinalIgnoreCase) ||
+                sensor.Name.Contains("Core Max", StringComparison.OrdinalIgnoreCase));
+            if (average?.Value is { } averageValue)
+                return averageValue;
+
+            var cores = sensors
+                .Where(sensor => sensor.Name.Contains("Core", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (cores.Count > 0)
+                return cores.Max(sensor => sensor.Value!.Value);
+
+            return sensors.Max(sensor => sensor.Value!.Value);
+        }
+
+        private static void collectTemperatureSensors(IHardware item, List<ISensor> result)
+        {
+            // 「Distance to TjMax」也是温度类传感器，但数值是距结温的余量，必须排除。
+            result.AddRange(item.Sensors.Where(sensor =>
+                sensor.SensorType == SensorType.Temperature &&
+                !sensor.Name.Contains("Distance", StringComparison.OrdinalIgnoreCase) &&
+                sensor.Value is > 0 and < 150));
+
+            foreach (IHardware sub in item.SubHardware)
+                collectTemperatureSensors(sub, result);
+        }
+
+        /// <summary>
+        /// SystemMonitor 插件（ClassIsland）的本地只读接口，127.0.0.1 上仅监听本机。
+        /// 插件以管理员身份运行时，播放器不提权也能拿到核心温度。
+        /// </summary>
+        private static double? readSystemMonitorApiTemperature()
+        {
+            try
+            {
+                string json = metricsClient
+                    .GetStringAsync("http://127.0.0.1:52081/api/temperature")
+                    .GetAwaiter()
+                    .GetResult();
+
+                using JsonDocument document = JsonDocument.Parse(json);
+
+                if (document.RootElement.TryGetProperty("cpuTemperatureCelsius", out JsonElement element) &&
+                    element.ValueKind == JsonValueKind.Number &&
+                    element.GetDouble() is > 0 and < 150)
+                {
+                    return element.GetDouble();
+                }
+            }
+            catch (Exception)
+            {
+                // 插件没运行、端口未监听或超时：直接走下一级。
+            }
+
+            return null;
+        }
+
+        private static (double? Value, string Source) readWmiTemperature()
         {
             double? direct = queryTemperature(@"root\WMI",
                 "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature", "CurrentTemperature");
 
             if (direct is not null)
-                return (direct, false);
+                return (direct, "ACPI 热区");
 
             // 部分笔记本（含本机的 Intel Ultra 7 255HX）不允许普通权限读 MSAcpi_ThermalZoneTemperature
             // （返回「拒绝访问」），但同源的性能计数器类可以读，精度同样是 0.1K。
@@ -191,7 +335,7 @@ namespace OsuPlayer.Game.Logging
                 "SELECT HighPrecisionTemperature FROM Win32_PerfFormattedData_Counters_ThermalZoneInformation",
                 "HighPrecisionTemperature");
 
-            return (counter, true);
+            return (counter, "ACPI 热区");
         }
 
         private static double? queryTemperature(string scope, string query, string property)
@@ -244,6 +388,17 @@ namespace OsuPlayer.Game.Logging
 
         public void Dispose()
         {
+            Computer? computer = hardware;
+            hardware = null;
+
+            try
+            {
+                computer?.Close();
+            }
+            catch (Exception)
+            {
+                // 驱动卸载失败不影响退出。
+            }
         }
     }
 }

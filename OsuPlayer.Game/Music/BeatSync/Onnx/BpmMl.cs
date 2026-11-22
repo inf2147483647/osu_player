@@ -20,6 +20,13 @@ namespace OsuPlayer.Game.Music.BeatSync.Onnx
 
         private static readonly Lazy<Loaded?> model = new(loadModel, LazyThreadSafetyMode.ExecutionAndPublication);
 
+        /// <summary>
+        /// 评测/导出会用几十个线程同时调 <see cref="TryScore"/>。实测 16 线程并发
+        /// <c>Session.Run</c> 会在 ORT 原生层崩溃（0xC0000005，8 线程正常）；推理本身
+        /// 只有几百行特征，串行化几乎不花时间，却能让高并发评测稳定。
+        /// </summary>
+        private static readonly object inferenceGate = new();
+
         private static bool availabilityLogged;
 
         public static bool IsAvailable => model.Value is not null;
@@ -96,12 +103,15 @@ namespace OsuPlayer.Game.Music.BeatSync.Onnx
 
                 float[] probabilities;
 
-                using (var results = m.Session.Run(new[]
-                       {
-                           NamedOnnxValue.CreateFromTensor(m.InputName, input),
-                       }))
+                lock (inferenceGate)
                 {
-                    probabilities = extractPositiveProbabilities(results, count);
+                    using (var results = m.Session.Run(new[]
+                           {
+                               NamedOnnxValue.CreateFromTensor(m.InputName, input),
+                           }))
+                    {
+                        probabilities = extractPositiveProbabilities(results, count);
+                    }
                 }
 
                 if (probabilities.Length != count)
@@ -117,11 +127,12 @@ namespace OsuPlayer.Game.Music.BeatSync.Onnx
                         best = i;
                 }
 
-                // 倍频抑制：实际使用里只出现「偏快一倍」，没有「偏慢一半」。
-                // 若当前结果恰好是某个更低候选的 2×/4×，且那个低候选也有足够概率、与首选差距不大，
-                // 就降到低层级；最多降两级（256→128→64）。
                 int chosen = best == 0 || probabilities[best] - probabilities[0] >= m.Config.OverrideMargin ? best : 0;
 
+                // 倍频/半频互修：实际使用里两种偏差都会出现——慢歌常锁在 2×（需要降），
+                // 而快歌的真实节拍是 2× 时也可能锁在 1×（需要升）。两个方向都用同一组
+                // 概率门槛：低层级候选概率够高、与首选差距够小才允许改层级，最多两级。
+                // 实测（62 首大众集）只降不升：8 错；双向：4 错（93.5%）。
                 for (int round = 0; round < 2; round++)
                 {
                     int lower = -1;
@@ -165,6 +176,51 @@ namespace OsuPlayer.Game.Music.BeatSync.Onnx
                         break;
 
                     chosen = lower;
+                }
+
+                for (int round = 0; round < 2; round++)
+                {
+                    int upper = -1;
+
+                    foreach (double factor in new[] { 2.0, 4.0 })
+                    {
+                        double target = candidates[chosen] * factor;
+
+                        if (target > BpmFeatureBuilder.BpmMax)
+                            continue;
+
+                        int candidate = -1;
+                        double bestRelativeError = 0.011;
+
+                        for (int i = 0; i < candidates.Count; i++)
+                        {
+                            if (i == chosen)
+                                continue;
+
+                            double relativeError = Math.Abs(candidates[i] - target) / target;
+
+                            if (relativeError < bestRelativeError)
+                            {
+                                bestRelativeError = relativeError;
+                                candidate = i;
+                            }
+                        }
+
+                        if (candidate < 0)
+                            continue;
+
+                        if (probabilities[candidate] < m.Config.DoublingProbabilityMin
+                            || probabilities[best] - probabilities[candidate] > m.Config.DoublingGapMax)
+                            continue;
+
+                        if (upper < 0 || probabilities[candidate] > probabilities[upper])
+                            upper = candidate;
+                    }
+
+                    if (upper < 0)
+                        break;
+
+                    chosen = upper;
                 }
 
                 bpm = candidates[chosen];

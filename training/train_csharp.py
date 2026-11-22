@@ -34,36 +34,38 @@ from sklearn.model_selection import GroupKFold  # noqa: E402
 FEATURES = os.path.join(ROOT, "out", "native-features.csv")
 OUT = os.path.join(ROOT, "out")
 
-# 倍频抑制阈值（tune_doubling.py 在 OOF 上搜出来：只向下修正，不碰半频）。
+# 倍频/半频互修阈值（在 62 首大众集 OOF 上搜出来；C# 推理端 BpmMl 用同一组参数）。
 DOUBLING_PROBABILITY_MIN = 0.10
-DOUBLING_GAP_MAX = 0.16
+DOUBLING_GAP_MAX = 0.10
 
 
-def half_index(candidates, bpm, factor):
+def related_index(candidates, bpm, factor):
     target = bpm / factor
     index = min(range(len(candidates)), key=lambda i: abs(candidates[i] - target))
-    return index if abs(candidates[index] / target - 1) <= 0.01 else None
+    return index if abs(candidates[index] / target - 1) <= 0.011 else None
 
 
 def choose_with_doubling(candidates, probabilities, margin=base.OVERRIDE_MARGIN):
     best = int(np.argmax(probabilities))
     chosen = best if best == 0 or probabilities[best] - probabilities[0] >= margin else 0
 
-    for _ in range(2):
-        options = []
+    # 向下：慢歌锁在 2×/4× 时降层级；向上：快歌锁在 1× 时升层级。最多各走两级。
+    for factors in ((2.0, 4.0), (0.5, 0.25)):
+        for _ in range(2):
+            options = []
 
-        for factor in (2.0, 4.0):
-            index = half_index(candidates, candidates[chosen], factor)
+            for factor in factors:
+                index = related_index(candidates, candidates[chosen], factor)
 
-            if index is not None and index != chosen \
-                    and probabilities[index] >= DOUBLING_PROBABILITY_MIN \
-                    and probabilities[best] - probabilities[index] <= DOUBLING_GAP_MAX:
-                options.append((probabilities[index], index))
+                if index is not None and index != chosen \
+                        and probabilities[index] >= DOUBLING_PROBABILITY_MIN \
+                        and probabilities[best] - probabilities[index] <= DOUBLING_GAP_MAX:
+                    options.append((probabilities[index], index))
 
-        if not options:
-            break
+            if not options:
+                break
 
-        chosen = max(options)[1]
+            chosen = max(options)[1]
 
     return candidates[chosen]
 

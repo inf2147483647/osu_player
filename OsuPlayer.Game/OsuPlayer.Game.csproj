@@ -23,5 +23,8 @@
     <!-- 训练状态卡的 CPU 温度读数：Windows 唯一的免驱动途径是 WMI
          (root\WMI:MSAcpi_ThermalZoneTemperature)。System.Management 是它的托管封装。 -->
     <PackageReference Include="System.Management" Version="10.0.9" />
+    <!-- CPU 核心温度：与 SystemMonitor 项目同一方案（LibreHardwareMonitor + PawnIO 内核驱动）。
+         驱动只有管理员权限才能加载；普通权限下读数为 null，会自动回退到 WMI 的 ACPI 热区。 -->
+    <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
   </ItemGroup>
 </Project>

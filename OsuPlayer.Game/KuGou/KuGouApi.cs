@@ -830,6 +830,53 @@ namespace OsuPlayer.Game.KuGou
                 InjectDefaults: true), ct);
         }
 
+        // -------- 排行榜 --------
+        // 抽自 EchoMusic: server/module/rank_list.js / rank_audio.js。
+
+        /// <summary>排行榜列表。GET /ocean/v6/rank/list → data.list[]。</summary>
+        public Task<JObject> GetRankListAsync(CancellationToken ct = default)
+        {
+            var query = new Dictionary<string, object?>
+            {
+                ["plat"] = 2,
+                ["withsong"] = 1,
+                ["parentid"] = 0,
+            };
+
+            return client.SendAsync(new KuGouApiRequest(
+                HttpMethod.Get,
+                "/ocean/v6/rank/list",
+                Query: query,
+                Sign: KuGouSignKind.Android,
+                InjectDefaults: true), ct);
+        }
+
+        /// <summary>排行榜曲目（分页）。POST /openapi/kmr/v2/rank/audio → data.list[]。</summary>
+        public Task<JObject> GetRankSongsAsync(long rankId, int page = 1, int pageSize = 100,
+            CancellationToken ct = default)
+        {
+            var body = new Dictionary<string, object?>
+            {
+                ["show_portrait_mv"] = 1,
+                ["show_type_total"] = 1,
+                ["filter_original_remarks"] = 1,
+                ["area_code"] = 1,
+                ["pagesize"] = pageSize,
+                ["rank_cid"] = 0,
+                ["type"] = 1,
+                ["page"] = page,
+                ["rank_id"] = rankId,
+            };
+
+            return client.SendAsync(new KuGouApiRequest(
+                HttpMethod.Post,
+                "/openapi/kmr/v2/rank/audio",
+                Body: body,
+                Sign: KuGouSignKind.Android,
+                InjectDefaults: true,
+                Headers: new Dictionary<string, string> { ["kg-tid"] = "369" }), ct);
+        }
+
         // -------- 账号歌单（含「我喜欢」） --------
         // 抽自 EchoMusic: server/module/user_playlist.js / playlist_track_all_new.js /
         // playlist_tracks_add.js / playlist_tracks_del.js（x-router cloudlist.service.kugou.com）。

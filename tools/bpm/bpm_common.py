@@ -180,7 +180,7 @@ MIN_CANDIDATE_SEPARATION = 3.0   # BPM：比这更近的候选视为同一个
 METRICAL_RATIOS = (0.25, 1 / 3, 0.5, 2 / 3, 1.5, 2.0, 3.0, 4.0)
 CANDIDATE_PEAKS = 5              # 取显著度前几名的峰去派生 metrical 亲属
 REFINE_SEARCH_BINS = 4           # 候选峰位抛物线细化时向两侧搜索的网格数
-USE_REFINE = False               # 扫描结论：细化反而降召回，默认关闭
+USE_REFINE = True                # 与 C# RefineBpm 同口径：亚网格细化（提高严格 ±0.25 命中率）
 
 # 特征顺序（写进 config.json，C# 端按同一顺序拼装）
 CANDIDATE_FEATURE_NAMES = (
@@ -199,6 +199,8 @@ CANDIDATE_FEATURE_NAMES = (
     "low_ratio_double",     # log2(低频@候选 / 低频@2×)
     "chroma_ratio_double",  # log2(色度变化@候选拍长 / @两倍拍长)
     "chroma_ratio_half",    # log2(色度变化@候选拍长 / @半拍长)
+    "beat_alternation",     # 候选拍点上奇/偶拍的 onset 能量交替度（被抬高一倍时接近 1）
+    "low_beat_alternation", # 同上，但用低频（20-200Hz）onset：kick/bass 只在真拍上重复
 )
 CANDIDATE_FEATURE_COUNT = len(CANDIDATE_FEATURE_NAMES)
 
@@ -309,8 +311,8 @@ def candidate_features(salience, candidates):
             float(rank),
             self_s / local_mean if local_mean > 1e-12 else 1.0,
             self_s / s_max,
-            # 低频/色度 4 维只有 C# 端能算，旧音频路径填 0 保持维度契约一致。
-            0.0, 0.0, 0.0, 0.0,
+            # 低频/色度/奇偶拍 6 维只有 C# 端能算，旧音频路径填 0 保持维度契约一致。
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         ])
 
     return np.asarray(rows, dtype=np.float64)

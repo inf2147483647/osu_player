@@ -329,6 +329,7 @@ namespace OsuPlayer.Game.Screens.Components
             PanelKind.Local => "本地音乐",
             PanelKind.Search => "搜索",
             PanelKind.Recommend => "推荐",
+            PanelKind.Ranking => "排行榜",
             PanelKind.PersonalFm => "私人 FM",
             PanelKind.Liked => "我的喜欢",
             PanelKind.History => "播放历史",
@@ -365,6 +366,10 @@ namespace OsuPlayer.Game.Screens.Components
 
                 case PanelKind.Recommend:
                     buildRecommend();
+                    break;
+
+                case PanelKind.Ranking:
+                    buildRanking();
                     break;
 
                 case PanelKind.PersonalFm:
@@ -1628,6 +1633,82 @@ namespace OsuPlayer.Game.Screens.Components
             catch (Exception e)
             {
                 AppLog.Ui.Add($"歌单歌曲加载失败《{playlist.Name}》：{e.Message}", LogLevel.Error, e);
+
+                if (version == contentVersion)
+                    setPlaceholder($"加载失败：{e.Message}");
+            }
+        }
+
+        // -------- Rankings --------
+
+        private async void buildRanking()
+        {
+            int version = contentVersion;
+            setPlaceholder("加载中…");
+
+            try
+            {
+                IReadOnlyList<RankInfo> ranks = await player.GetRankingsAsync();
+
+                if (version != contentVersion)
+                {
+                    AppLog.Ui.Add($"排行榜结果已过期（页面已切换），丢弃 {ranks.Count} 个榜单");
+                    return;
+                }
+
+                AppLog.Ui.Add($"排行榜渲染：{ranks.Count} 个榜单");
+                contentHost.Clear();
+
+                var flow = new FillFlowContainer<Drawable>
+                {
+                    RelativeSizeAxes = Axes.X,
+                    AutoSizeAxes = Axes.Y,
+                    Direction = FillDirection.Vertical,
+                    Spacing = new Vector2(0, 6),
+                };
+
+                foreach (RankInfo rank in ranks)
+                {
+                    var captured = rank;
+                    flow.Add(new RankingRow(player, captured)
+                    {
+                        Action = () => openRanking(captured),
+                    });
+                }
+
+                contentHost.Add(flow);
+            }
+            catch (Exception e)
+            {
+                AppLog.Ui.Add($"排行榜加载失败：{e.Message}", LogLevel.Error, e);
+
+                if (version == contentVersion)
+                    setPlaceholder($"加载失败：{e.Message}");
+            }
+        }
+
+        private async void openRanking(RankInfo rank)
+        {
+            AppLog.Ui.Add($"打开排行榜：《{rank.Name}》（rank {rank.Id}）", LogLevel.Important);
+            pushNavigation(rank.Name, buildRanking);
+            int version = contentVersion;
+            setPlaceholder("加载中…");
+
+            try
+            {
+                IReadOnlyList<SongInfo> songs = await player.GetRankingTracksAsync(rank.Id);
+
+                if (version != contentVersion)
+                {
+                    AppLog.Ui.Add($"排行榜歌曲结果已过期（页面已切换），丢弃《{rank.Name}》的 {songs.Count} 首");
+                    return;
+                }
+
+                showSongs(songs);
+            }
+            catch (Exception e)
+            {
+                AppLog.Ui.Add($"排行榜歌曲加载失败《{rank.Name}》：{e.Message}", LogLevel.Error, e);
 
                 if (version == contentVersion)
                     setPlaceholder($"加载失败：{e.Message}");

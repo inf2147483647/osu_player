@@ -191,6 +191,18 @@ namespace OsuPlayer.Game.Screens
                 // 播放选项浮层在复制菜单之下：两者关闭时都不参与输入，打开时后者最上层。
                 playbackOptions,
                 copyMenu,
+
+                // 左上角：早期开发提示。放在最后一个，绘制层级最高，不会被顶栏/抽屉盖住；
+                // 纵向落在顶栏下方，避免遮住左侧的导航图标。
+                new SpriteText
+                {
+                    Anchor = Anchor.TopLeft,
+                    Origin = Anchor.TopLeft,
+                    Position = new Vector2(16, UiLayout.TopBarHeight + 8),
+                    Font = OsuFont.GetFont(size: 12),
+                    Colour = Color4.White,
+                    Text = "早期开发中，不代表最终品质",
+                },
             };
 
             // 把特效动画接给桌面全屏特效子进程（本身无视觉，挂进树只为跟随屏幕生命周期）。

@@ -96,16 +96,24 @@ namespace OsuPlayer.Game.Screens.Components
         {
             clearCard();
 
+            // 网易云曲目只提供「标准」一档，其余音质不出现在菜单里。
+            bool netEase = player.CurrentSong.Value?.Platform == MusicPlatform.NetEase;
+
             var items = new List<MenuItem>();
 
             foreach ((string value, string label) in MusicPlayer.QualityOptions)
             {
+                if (netEase && value != MusicPlayer.NetEaseQuality)
+                    continue;
+
                 string choice = value;
 
                 items.Add(new OsuMenuItem(
                     label,
                     // 当前音质用 osu! 菜单自带的高亮样式标出来。
-                    player.Quality.Value == value ? MenuItemType.Highlighted : MenuItemType.Standard,
+                    (netEase ? value == MusicPlayer.NetEaseQuality : player.Quality.Value == value)
+                    ? MenuItemType.Highlighted
+                    : MenuItemType.Standard,
                     () => _ = player.SetQualityAsync(choice)));
             }
 

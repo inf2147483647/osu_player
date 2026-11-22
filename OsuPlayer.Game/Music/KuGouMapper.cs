@@ -8,6 +8,9 @@ namespace OsuPlayer.Game.Music
     /// <summary>账号下的一个自建歌单（含默认的「我喜欢」）。listid 是曲目接口与加删歌接口要用的 id。</summary>
     public sealed record UserPlaylistInfo(long ListId, string Name, string GlobalCollectionId, bool IsDefault);
 
+    /// <summary>一个排行榜。酷狗用 rankid，网易云用榜单歌单 id，两者都可放进 long。</summary>
+    public sealed record RankInfo(long Id, string Name, string? CoverUrl, string UpdateFrequency, int SongCount);
+
     /// <summary>
     /// Maps the slightly different shapes of each KuGou endpoint into the player's own models.
     /// Field names were verified against live responses on 2026-10; fallbacks cover FM/playlist variants.
@@ -89,6 +92,120 @@ namespace OsuPlayer.Game.Music
                 cover(p, "imgurl") ?? cover(p, "img"),
                 (int)num(p, "songcount")))
                 .Where(x => !string.IsNullOrEmpty(x.CollectionId)).ToList() ?? [];
+        }
+
+        /// <summary>排行榜列表。GET /ocean/v6/rank/list → data.list[]（旧版为 data.info[]）。</summary>
+        public static IReadOnlyList<RankInfo> Ranks(JObject json)
+        {
+            var list = (JArray?)json["data"]?["list"]
+                       ?? (JArray?)json["data"]?["info"]
+                       ?? (JArray?)json["data"];
+
+            return list?.Select(r =>
+            {
+                long id = num(r, "rankid");
+                if (id == 0)
+                    id = num(r, "id");
+
+                string name = str(r, "rankname");
+                if (name.Length == 0)
+                    name = str(r, "name");
+                if (name.Length == 0)
+                    name = str(r, "title");
+
+                string update = str(r, "updatefrequency");
+                if (update.Length == 0)
+                    update = str(r, "update_frequency");
+
+                return new RankInfo(
+                    id,
+                    name,
+                    cover(r, "imgurl") ?? cover(r, "img") ?? cover(r, "pic") ?? cover(r, "cover"),
+                    update,
+                    (int)num(r, "songcount"));
+            }).Where(x => x.Id != 0 && !string.IsNullOrEmpty(x.Name)).ToList() ?? [];
+        }
+
+        /// <summary>
+        /// 排行榜曲目。POST /openapi/kmr/v2/rank/audio → data.list[]，曲目信息同样可能嵌在 audio_info 里。
+        /// </summary>
+        public static IReadOnlyList<SongInfo> RankTracks(JObject json)
+        {
+            var list = (JArray?)json["data"]?["list"]
+                       ?? (JArray?)json["data"]?["info"]
+                       ?? (JArray?)json["data"]?["songlist"];
+
+            return list?.Select(s =>
+            {
+                JToken audio = s["audio_info"] ?? s;
+                JToken? album = s["album_info"] ?? s["albuminfo"];
+
+                string hash = str(audio, "hash_128");
+                if (hash.Length == 0)
+                    hash = str(audio, "hash");
+                if (hash.Length == 0)
+                    hash = str(s, "hash");
+
+                string name = str(s, "songname");
+                if (name.Length == 0)
+                    name = str(s, "name");
+                if (name.Length == 0)
+                    name = str(audio, "songname");
+                if (name.Length == 0)
+                    name = str(audio, "name");
+
+                string artist = str(s, "author_name");
+                if (artist.Length == 0)
+                    artist = str(s, "singername");
+                if (artist.Length == 0)
+                    artist = string.Join(",", ((JArray?)s["singerinfo"])?.Select(a => a["name"]?.ToString()) ?? []);
+                if (artist.Length == 0)
+                    artist = str(audio, "author_name");
+
+                long duration = pickMs(audio, "duration_128", "duration", "timelength_128", "timelength", "timelen");
+                if (duration == 0)
+                    duration = pickMs(s, "duration", "timelen", "timelength");
+
+                long albumAudioId = num(s, "mixsongid");
+                if (albumAudioId == 0)
+                    albumAudioId = num(s, "album_audio_id");
+                if (albumAudioId == 0)
+                    albumAudioId = num(audio, "audio_id");
+
+                long fileId = num(s, "fileid");
+                if (fileId == 0)
+                    fileId = num(s, "file_id");
+                if (fileId == 0)
+                    fileId = num(s, "Audioid");
+                if (fileId == 0)
+                    fileId = num(audio, "audio_id");
+
+                long albumId = num(s, "album_id");
+                if (albumId == 0)
+                    albumId = num(s, "albumid");
+                if (albumId == 0)
+                    albumId = num(album, "id");
+                if (albumId == 0)
+                    albumId = num(album, "album_id");
+
+                return new SongInfo(
+                    hash,
+                    name,
+                    artist,
+                    album?["album_name"]?.ToString() ?? str(s, "album_name"),
+                    duration,
+                    albumAudioId,
+                    album?["sizable_cover"]?.ToString()
+                    ?? cover(s["trans_param"], "union_cover")
+                    ?? cover(s, "img")
+                    ?? cover(s, "cover")
+                    ?? cover(audio, "cover"))
+                {
+                    Fee = fee(s),
+                    FileId = fileId,
+                    AlbumId = albumId,
+                };
+            }).Where(x => !string.IsNullOrEmpty(x.Hash)).ToList() ?? [];
         }
 
         public static IReadOnlyList<SongInfo> PlaylistTracks(JObject json)

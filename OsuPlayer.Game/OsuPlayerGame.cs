@@ -150,6 +150,15 @@ namespace OsuPlayer.Game
         private readonly string? bpmUserEvalReportPath;
 
         /// <summary>
+        /// 首拍相位诊断（<c>--scan-user-phase &lt;manifest.json&gt; &lt;out.csv&gt;</c>）：比较真值相位、
+        /// 全局最优相位与真值邻域最优相位在起音网格上的解释力，判断「首拍对不上」是估计器
+        /// 选错峰还是 timing 与音频不在同一时间轴。
+        /// </summary>
+        private readonly string? phaseScanManifestPath;
+
+        private readonly string? phaseScanOutputPath;
+
+        /// <summary>
         /// 在 C# 导出的特征 CSV 上直接评测 BpmMl（<c>--eval-bpm-features &lt;features.csv&gt; &lt;report.txt&gt;</c>）：
         /// 不解码音频、不重算特征，秒级完成，专门验收「C# 特征 → C# 模型」链路。
         /// </summary>
@@ -242,6 +251,12 @@ namespace OsuPlayer.Game
                 {
                     bpmUserEvalManifestPath = args[i + 1];
                     bpmUserEvalReportPath = args[i + 2];
+                    i += 2;
+                }
+                else if (args[i] == "--scan-user-phase" && i + 2 < args.Length)
+                {
+                    phaseScanManifestPath = args[i + 1];
+                    phaseScanOutputPath = args[i + 2];
                     i += 2;
                 }
                 else if (args[i] == "--eval-bpm-features" && i + 2 < args.Length)
@@ -348,10 +363,19 @@ namespace OsuPlayer.Game
                 return;
             }
 
+            if (phaseScanManifestPath is not null && phaseScanOutputPath is not null)
+            {
+                runWithStatus("用户首拍相位诊断失败",
+                    p => BeatmapTraining.ExportPhaseScanAsync(phaseScanManifestPath!, phaseScanOutputPath!, evalThreads),
+                    "正在扫描首拍相位…", "诊断完成，正在退出…");
+                return;
+            }
+
             if (bpmUserEvalManifestPath is not null && bpmUserEvalReportPath is not null)
             {
                 runWithStatus("用户 BPM 端到端评测失败",
-                    p => BeatmapTraining.EvaluateUserBpmAsync(bpmUserEvalManifestPath!, bpmUserEvalReportPath!, evalThreads, p),
+                    p => BeatmapTraining.EvaluateUserBpmAsync(bpmUserEvalManifestPath!, bpmUserEvalReportPath!, evalThreads, p,
+                        trainingOnnx),
                     "正在评测 BPM 模型…", "评测完成，正在退出…");
                 return;
             }

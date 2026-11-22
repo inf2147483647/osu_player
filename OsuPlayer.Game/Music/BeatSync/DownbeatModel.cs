@@ -15,7 +15,9 @@ namespace OsuPlayer.Game.Music.BeatSync
     internal static class DownbeatModel
     {
         private const string model_file = "weights.bin";
-        private const int feature_dim = 20;
+
+        /// <summary>每一拍的基础特征维度（12 色度 + 7 频段 + 1 起音强度）。</summary>
+        public const int base_feature_dim = 20;
 
         private static readonly Lazy<Model?> loaded = new(load);
 
@@ -23,6 +25,9 @@ namespace OsuPlayer.Game.Music.BeatSync
                                     int InDim, int HidDim);
 
         public static bool IsAvailable => loaded.Value is not null;
+
+        /// <summary>模型期望的单拍输入维度（含上下文窗口）；不可用时为 0。</summary>
+        public static int InputDimension => loaded.Value?.InDim ?? 0;
 
         private static string AppDataDirectory => Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -101,7 +106,7 @@ namespace OsuPlayer.Game.Music.BeatSync
             {
                 double[] f = features[i];
 
-                if (f.Length != feature_dim)
+                if (f.Length != inDim)
                     return null;
 
                 for (int h = 0; h < hidDim; h++)

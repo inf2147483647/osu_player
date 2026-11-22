@@ -28,5 +28,7 @@
     <!-- 全局 BPM 层级模型（Ballroom 698 首真值训练），同样只有几 KB。 -->
     <Content Include="models\bpm\bpm.onnx" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="models\bpm\config.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- 下拍（小节第一拍）判定模型：逐拍 20 维特征 → 概率，约 190KB。 -->
+    <Content Include="models\downbeat\weights.bin" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

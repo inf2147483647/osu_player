@@ -229,7 +229,12 @@ namespace OsuPlayer.Game.Screens.Components
             player.Tempo.BindValueChanged(_ => updateTempoLabel(), true);
             player.Quality.BindValueChanged(_ => updateQualityLabel(), true);
             player.Volume.BindValueChanged(_ => updateVolumeLabel(), true);
-            player.CurrentSong.BindValueChanged(_ => Schedule(updateLikeState), true);
+            player.CurrentSong.BindValueChanged(_ => Schedule(() =>
+            {
+                updateLikeState();
+                // 网易云曲目只提供「标准」，按钮说明要跟着当前曲目切换。
+                updateQualityLabel();
+            }), true);
             player.Liked.BindCollectionChanged((_, _) => Schedule(updateLikeState));
         }
 
@@ -351,7 +356,12 @@ namespace OsuPlayer.Game.Screens.Components
 
         private void updateTempoLabel() => tempoButton.TooltipText = $"倍数 {player.Tempo.Value:0.00}";
 
-        private void updateQualityLabel() => qualityButton.TooltipText = $"音质 {qualityLabel(player.Quality.Value)}";
+        private void updateQualityLabel()
+        {
+            bool netEase = player.CurrentSong.Value?.Platform == MusicPlatform.NetEase;
+
+            qualityButton.TooltipText = $"音质 {(netEase ? qualityLabel(MusicPlayer.NetEaseQuality) : qualityLabel(player.Quality.Value))}";
+        }
 
         /// <summary>音量图标：静音时换成喇叭关闭的样式，悬停说明带上当前百分比。</summary>
         private void updateVolumeLabel()

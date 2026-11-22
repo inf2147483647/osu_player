@@ -24,7 +24,9 @@ namespace OsuPlayer.Game.Music.BeatSync.Onnx
 
         // ---- 推理 / 后处理参数 ----
         public const double Fps = 50;
-        public const int ChunkSize = 513;
+        // 2026-11 起 HuggingFace 上的模型换成了 1500 帧（30s）一窗的版本，输入固定
+        // [1,1500,128]、输出 1500 帧；旧版 513 帧模型已下架。
+        public const int ChunkSize = 1500;
         public const int BorderSize = 6;
         public const int PeakKernel = 7;        // ±3 帧的局部极大
         public const int DeduplicateWidth = 1;  // 相邻 ≤1 帧的峰合并
@@ -39,7 +41,7 @@ namespace OsuPlayer.Game.Music.BeatSync.Onnx
         public const int FilterbankFloats = FilterbankRows * MelBins;
 
         /// <summary>模型文件字节数（与模型卡上的 SHA256 一起构成版本指纹）。</summary>
-        private const long model_bytes = 120259561;
+        private const long model_bytes = 190649026;
 
         private static readonly HttpClient http = createHttpClient();
 

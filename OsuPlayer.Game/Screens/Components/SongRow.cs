@@ -438,4 +438,82 @@ namespace OsuPlayer.Game.Screens.Components
             base.OnHoverLost(e);
         }
     }
+
+    /// <summary>A selectable ranking entry in the ranking panel.</summary>
+    public partial class RankingRow : OsuClickableContainer, IHasTooltip
+    {
+        [Resolved]
+        private MusicPlayer player { get; set; } = null!;
+
+        private readonly RankInfo rank;
+        private Box hoverBg = null!;
+        private SpriteText nameText = null!;
+
+        public override LocalisableString TooltipText => nameText.IsTruncated ? rank.Name : string.Empty;
+
+        public RankingRow(MusicPlayer resolvedPlayer, RankInfo rank)
+        {
+            player = resolvedPlayer;
+            this.rank = rank;
+        }
+
+        [BackgroundDependencyLoader]
+        private void load()
+        {
+            RelativeSizeAxes = Axes.X;
+            Height = 54;
+            Masking = true;
+            CornerRadius = 6;
+
+            string subtitle = !string.IsNullOrEmpty(rank.UpdateFrequency)
+                ? rank.UpdateFrequency
+                : rank.SongCount > 0
+                    ? $"{rank.SongCount} 首"
+                    : "排行榜";
+
+            Children = new Drawable[]
+            {
+                hoverBg = new Box
+                {
+                    RelativeSizeAxes = Axes.Both,
+                    Colour = new Color4(48, 48, 64, 255),
+                    Alpha = 0,
+                },
+                new OnlineSprite(player.OnlineTextures)
+                {
+                    Position = new Vector2(6, 6),
+                    Size = new Vector2(42),
+                    FillMode = FillMode.Fill,
+                }.With(s => s.SetUrl(rank.CoverUrl)),
+                nameText = new SpriteText
+                {
+                    Position = new Vector2(58, 8),
+                    Font = OsuFont.GetFont(size: 20, weight: FontWeight.SemiBold),
+                    Text = rank.Name,
+                    Colour = Color4.White,
+                    MaxWidth = 240,
+                    Truncate = true,
+                },
+                new SpriteText
+                {
+                    Position = new Vector2(58, 31),
+                    Font = OsuFont.GetFont(size: 15),
+                    Text = subtitle,
+                    Colour = Color4.Gray,
+                },
+            };
+        }
+
+        protected override bool OnHover(HoverEvent e)
+        {
+            hoverBg.FadeTo(0.6f, 100);
+            return base.OnHover(e);
+        }
+
+        protected override void OnHoverLost(HoverLostEvent e)
+        {
+            hoverBg.FadeOut(100);
+            base.OnHoverLost(e);
+        }
+    }
 }

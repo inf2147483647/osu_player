@@ -248,12 +248,10 @@ namespace OsuPlayer.Game.Screens
             memoryRow.Text = $"程序使用内存：{monitor.WorkingSetBytes / 1024.0 / 1024.0:0} MiB";
 
             if (monitor.Temperature is double temperature)
-                temperatureRow.Text = monitor.TemperatureIsAcpiZone
-                    ? $"CPU 温度：{temperature:0.0}°C（ACPI 热区）"
-                    : $"CPU 温度：{temperature:0}°C";
+                temperatureRow.Text = $"CPU 温度：{temperature:0.0}°C（{monitor.TemperatureSource ?? "未知来源"}）";
             else
                 temperatureRow.Text = monitor.TemperatureUnavailable
-                    ? "CPU 温度：不可用（主板未暴露 WMI 温度）"
+                    ? "CPU 温度：不可用（需要硬件监控驱动）"
                     : "CPU 温度：读取中…";
 
             float ratio = snapshot.Total > 0 ? Math.Clamp((float)snapshot.Completed / snapshot.Total, 0, 1) : 0;
