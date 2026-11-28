@@ -784,6 +784,18 @@ namespace OsuPlayer.Game.Screens.Components
                 LabelFormat = v => $"{v:0.##}x",
             });
 
+            // -------- 联动（与其他桌面程序互通） --------
+            children.Add(sectionHeader("联动"));
+
+            children.Add(new FormCheckBox
+            {
+                Caption = "歌词同步到 ClassIsland",
+                HintText = "把当前唱到的那句歌词推给 ClassIsland 的歌词前置插件 LycheeLib"
+                           + "（LyricsIsland 协议，默认端口 50063），ClassIsland 上的歌词组件就会跟着显示本播放器的歌词。"
+                           + "ClassIsland 没开时自动忽略，不影响播放",
+                Current = player.ClassIslandLyrics,
+            });
+
             // -------- 节拍分析（应用特有） --------
             children.Add(sectionHeader("节拍分析"));
 

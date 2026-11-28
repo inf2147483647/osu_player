@@ -103,6 +103,13 @@ namespace OsuPlayer.Game.Music
         public BindableBool FullscreenEffects { get; } = new(true);
 
         /// <summary>
+        /// 是否把当前歌词行同步给 ClassIsland 的歌词前置插件 LycheeLib（LyricsIsland 协议，
+        /// 默认端口 50063）。开着的效果是 ClassIsland 上的歌词组件跟着本播放器唱歌；
+        /// ClassIsland 没开时只是推送失败，不影响播放器自己。见 <c>LycheeLibBridge</c>。
+        /// </summary>
+        public BindableBool ClassIslandLyrics { get; } = new(true);
+
+        /// <summary>
         /// 圆饼旋转方式：跟随歌词（默认）或匀速。设置页的下拉框写它，
         /// 主界面据此在「按歌词滚动角度转动」与「固定周期匀速自转」之间切换（两者不会叠加）。
         /// </summary>
@@ -411,6 +418,7 @@ namespace OsuPlayer.Game.Music
             DebugMode.BindValueChanged(_ => queueStateSave());
             ShowFps.BindValueChanged(_ => queueStateSave());
             FullscreenEffects.BindValueChanged(_ => queueStateSave());
+            ClassIslandLyrics.BindValueChanged(_ => queueStateSave());
             CoverRotation.BindValueChanged(_ => queueStateSave());
             Liked.BindCollectionChanged((_, _) => queueStateSave());
             History.BindCollectionChanged((_, _) => queueStateSave());
@@ -1385,6 +1393,7 @@ namespace OsuPlayer.Game.Music
                     ["debugMode"] = DebugMode.Value,
                     ["showFps"] = ShowFps.Value,
                     ["fullscreenEffects"] = FullscreenEffects.Value,
+                    ["classIslandLyrics"] = ClassIslandLyrics.Value,
                     ["coverRotation"] = CoverRotation.Value.ToString(),
                     // 当前平台：搜索 / 推荐 / 账号面板下次启动继续停在同一个平台。
                     ["activePlatform"] = ActivePlatform.Value.ToString(),
@@ -1473,6 +1482,7 @@ namespace OsuPlayer.Game.Music
                 DebugMode.Value = state["debugMode"]?.Value<bool>() ?? DebugMode.Value;
                 ShowFps.Value = state["showFps"]?.Value<bool>() ?? ShowFps.Value;
                 FullscreenEffects.Value = state["fullscreenEffects"]?.Value<bool>() ?? FullscreenEffects.Value;
+                ClassIslandLyrics.Value = state["classIslandLyrics"]?.Value<bool>() ?? ClassIslandLyrics.Value;
                 CoverRotation.Value = Enum.TryParse(state["coverRotation"]?.ToString(), out CoverRotationMode coverRotation)
                     ? coverRotation
                     : CoverRotation.Value;

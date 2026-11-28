@@ -21,6 +21,7 @@ using osu.Game.Overlays;
 using osu.Framework.Logging;
 using OsuPlayer.Game.Graphics.Effects;
 using OsuPlayer.Game.Graphics.NowPlaying;
+using OsuPlayer.Game.Integrations;
 using OsuPlayer.Game.Logging;
 using OsuPlayer.Game.Music;
 using OsuPlayer.Game.Music.BeatSync;
@@ -81,6 +82,12 @@ namespace OsuPlayer.Game.Screens
         private ExternalOverlayBridge overlayBridge = null!;
 
         /// <summary>
+        /// 把当前歌词行推给 ClassIsland 的 LycheeLib（LyricsIsland 协议），ClassIsland 上的歌词组件
+        /// 因此能跟着本播放器显示。见 <see cref="LycheeLibBridge"/>。
+        /// </summary>
+        private LycheeLibBridge lycheeBridge = null!;
+
+        /// <summary>
         /// 文本的「右键 / 触摸长按 → 复制」菜单。缓存在这里，树上任意位置的
         /// <see cref="CopyContextTarget"/>（歌名、歌手、歌词行）都能解析到同一份。
         /// </summary>
@@ -99,6 +106,7 @@ namespace OsuPlayer.Game.Screens
         {
             // 先建桥接（它要拿到下面两个控件的引用），再挂进树。
             overlayBridge = new ExternalOverlayBridge();
+            lycheeBridge = new LycheeLibBridge();
 
             InternalChildren = new Drawable[]
             {
@@ -219,6 +227,7 @@ namespace OsuPlayer.Game.Screens
             };
 
             AddInternal(overlayBridge);
+            AddInternal(lycheeBridge);
         }
 
         protected override void LoadComplete()
