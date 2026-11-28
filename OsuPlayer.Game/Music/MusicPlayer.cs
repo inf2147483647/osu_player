@@ -72,6 +72,12 @@ namespace OsuPlayer.Game.Music
         public Bindable<RepeatMode> Repeat { get; } = new(RepeatMode.All);
 
         /// <summary>
+        /// 随机播放的挡位（不重复 / 真随机 / 公平·随机优先 / 公平·均匀优先），由设置页「播放」分区选择，
+        /// 底栏播放模式切到「随机」时才生效。随播放状态持久化。
+        /// </summary>
+        public Bindable<ShuffleMode> Shuffle { get; } = new(ShuffleMode.NoRepeat);
+
+        /// <summary>
         /// BPM 检测模式（原生 / ONNX）。换歌时决定用哪条检测管线，随播放状态持久化。
         /// 设置页的面板写它，<c>MusicBeatSyncProvider</c> 读它。
         /// </summary>
@@ -147,6 +153,10 @@ namespace OsuPlayer.Game.Music
 
         private Track? currentTrack;
         private int currentIndex = -1;
+
+        /// <summary>随机播放的选曲状态（播放次数、不重复池、回退轨迹），换队列时重置。</summary>
+        private readonly ShuffleSelector shuffleSelector = new();
+
         private bool endHandled;
         private long playSerial;
 
@@ -385,7 +395,18 @@ namespace OsuPlayer.Game.Music
             Tempo.BindValueChanged(_ => queueStateSave());
             PitchShift.BindValueChanged(_ => queueStateSave());
             Quality.BindValueChanged(_ => queueStateSave());
-            Repeat.BindValueChanged(_ => queueStateSave());
+            // 换队列 / 换播放模式时，上一个挡位已经选好但没播的那一首要作废。
+            Shuffle.BindValueChanged(e =>
+            {
+                shuffleSelector.ClearPending();
+                AppLog.Player.Add($"随机播放挡位切换为：{DescribeShuffle(e.NewValue)}", LogLevel.Important);
+                queueStateSave();
+            });
+            Repeat.BindValueChanged(_ =>
+            {
+                shuffleSelector.ClearPending();
+                queueStateSave();
+            });
             BpmMode.BindValueChanged(_ => queueStateSave());
             DebugMode.BindValueChanged(_ => queueStateSave());
             ShowFps.BindValueChanged(_ => queueStateSave());
@@ -777,6 +798,10 @@ namespace OsuPlayer.Game.Music
             Queue.Clear();
             Queue.AddRange(songs);
             currentIndex = index;
+
+            // 队列整体换了，随机播放的播放次数/洗牌袋/回退轨迹都按这份新列表重来。
+            shuffleSelector.Reset(songs.Count);
+
             await playCurrentAsync().ConfigureAwait(false);
         }
 
@@ -785,6 +810,18 @@ namespace OsuPlayer.Game.Music
             if (Queue.Count == 0)
             {
                 AppLog.Player.Add("下一首：队列为空，忽略");
+                return;
+            }
+
+            // 随机播放：由选曲器决定下一首（它同时服务于预取，两边拿到的是同一首）。
+            // 单曲队列时它会选回当前这首，此时落到下面的顺序逻辑，行为与列表循环一致。
+            if (Repeat.Value == RepeatMode.Shuffle
+                && shuffleSelector.PeekNext(Queue.Count, currentIndex, Shuffle.Value) is int shuffled
+                && shuffled != currentIndex)
+            {
+                currentIndex = shuffled;
+                AppLog.Player.Add($"随机下一首（{DescribeShuffle(Shuffle.Value)}）→ 第 {currentIndex + 1}/{Queue.Count} 首：{describe(Queue[currentIndex])}");
+                await playCurrentAsync().ConfigureAwait(false);
                 return;
             }
 
@@ -817,7 +854,14 @@ namespace OsuPlayer.Game.Music
                 return;
             }
 
-            if (currentIndex > 0)
+            // 随机播放里「第几首」不再有意义，先按本会话的播放轨迹回退；没有轨迹再走顺序逻辑。
+            if (Repeat.Value == RepeatMode.Shuffle && shuffleSelector.Previous() is int back && back != currentIndex)
+            {
+                currentIndex = back;
+                AppLog.Player.Add($"随机上一首（{DescribeShuffle(Shuffle.Value)}）→ 第 {currentIndex + 1}/{Queue.Count} 首：{describe(Queue[currentIndex])}");
+                await playCurrentAsync().ConfigureAwait(false);
+            }
+            else if (currentIndex > 0)
             {
                 currentIndex--;
                 AppLog.Player.Add($"手动上一首 → 第 {currentIndex + 1}/{Queue.Count} 首：{describe(Queue[currentIndex])}");
@@ -865,6 +909,14 @@ namespace OsuPlayer.Game.Music
                 AppLog.Player.Add("继续播放（淡入）");
                 pausing = false;
                 fadeTarget = 1;
+
+                // 「不循环」播完会停在曲末，此时再按播放要从曲首重来，否则一启动就立刻又算结束。
+                if (trackFinished(currentTrack))
+                {
+                    endHandled = false;
+                    currentTrack.Seek(0);
+                }
+
                 currentTrack.Start();
             }
         }
@@ -1277,6 +1329,18 @@ namespace OsuPlayer.Game.Music
             if (Queue.Count == 0 || currentIndex < 0)
                 return;
 
+            // 随机播放：预取与「下一首」共用同一个已选中的结果，不会预热到另一首。
+            if (Repeat.Value == RepeatMode.Shuffle)
+            {
+                if (shuffleSelector.PeekNext(Queue.Count, currentIndex, Shuffle.Value) is int predicted
+                    && predicted != currentIndex)
+                {
+                    _ = prefetchUrlAsync(Queue[predicted], Quality.Value);
+                }
+
+                return;
+            }
+
             int next = currentIndex + 1;
 
             if (next >= Queue.Count)
@@ -1316,6 +1380,7 @@ namespace OsuPlayer.Game.Music
                     ["tempo"] = Tempo.Value,
                     ["pitchShift"] = PitchShift.Value,
                     ["repeat"] = Repeat.Value.ToString(),
+                    ["shuffle"] = Shuffle.Value.ToString(),
                     ["bpmMode"] = BpmMode.Value.ToString(),
                     ["debugMode"] = DebugMode.Value,
                     ["showFps"] = ShowFps.Value,
@@ -1403,6 +1468,7 @@ namespace OsuPlayer.Game.Music
                 Tempo.Value = state["tempo"]?.Value<double>() ?? Tempo.Value;
                 PitchShift.Value = state["pitchShift"]?.Value<bool>() ?? PitchShift.Value;
                 Repeat.Value = Enum.TryParse(state["repeat"]?.ToString(), out RepeatMode repeat) ? repeat : Repeat.Value;
+                Shuffle.Value = Enum.TryParse(state["shuffle"]?.ToString(), out ShuffleMode shuffle) ? shuffle : Shuffle.Value;
                 BpmMode.Value = Enum.TryParse(state["bpmMode"]?.ToString(), out BpmDetectionMode bpmMode) ? bpmMode : BpmMode.Value;
                 DebugMode.Value = state["debugMode"]?.Value<bool>() ?? DebugMode.Value;
                 ShowFps.Value = state["showFps"]?.Value<bool>() ?? ShowFps.Value;
@@ -1517,7 +1583,7 @@ namespace OsuPlayer.Game.Music
                         urlCache[key] = (url, expiresAt);
                 }
 
-                AppLog.Player.Add($"已恢复播放状态：音量 {Volume.Value:0.##}，音质 {Quality.Value}，倍速 {Tempo.Value:0.##}x，变调 {(PitchShift.Value ? "开" : "关")}，循环 {Repeat.Value}，平台 {ActivePlatform.Value.DisplayName()}，喜欢 {Liked.Count} 首，历史 {History.Count} 首，本地 {LocalTracks.Count} 首，手改 timing {timingOverrides.Count} 首，缓存地址 {urlCache.Count} 首"
+                AppLog.Player.Add($"已恢复播放状态：音量 {Volume.Value:0.##}，音质 {Quality.Value}，倍速 {Tempo.Value:0.##}x，变调 {(PitchShift.Value ? "开" : "关")}，循环 {Repeat.Value}，随机 {DescribeShuffle(Shuffle.Value)}，平台 {ActivePlatform.Value.DisplayName()}，喜欢 {Liked.Count} 首，历史 {History.Count} 首，本地 {LocalTracks.Count} 首，手改 timing {timingOverrides.Count} 首，缓存地址 {urlCache.Count} 首"
                                   + (IsLoggedIn ? $"，已恢复登录（用户 ID {LoginUserId}）" : string.Empty), LogLevel.Important);
             }
             catch (FileNotFoundException)
@@ -1780,12 +1846,31 @@ namespace OsuPlayer.Game.Music
         {
             Repeat.Value = Repeat.Value switch
             {
-                RepeatMode.None => RepeatMode.All,
                 RepeatMode.All => RepeatMode.One,
-                _ => RepeatMode.None,
+                RepeatMode.One => RepeatMode.Shuffle,
+                RepeatMode.Shuffle => RepeatMode.None,
+                _ => RepeatMode.All,
             };
-            AppLog.Player.Add($"循环模式切换为：{Repeat.Value}", LogLevel.Important);
+            AppLog.Player.Add($"播放模式切换为：{DescribeRepeat(Repeat.Value)}", LogLevel.Important);
         }
+
+        /// <summary>播放模式的中文说明（底栏悬停提示与日志共用；随机档位一并带出来）。</summary>
+        public string DescribeRepeat(RepeatMode mode) => mode switch
+        {
+            RepeatMode.All => "列表循环",
+            RepeatMode.One => "单曲循环",
+            RepeatMode.Shuffle => $"随机播放（{DescribeShuffle(Shuffle.Value)}）",
+            _ => "不循环（播完停止）",
+        };
+
+        /// <summary>随机挡位的中文说明（设置页下拉框、悬停提示与日志共用同一套文案）。</summary>
+        public static string DescribeShuffle(ShuffleMode mode) => mode switch
+        {
+            ShuffleMode.TrueRandom => "随机播放 · 真随机",
+            ShuffleMode.FairRandomFirst => "随机播放 · 公平 · 随机优先",
+            ShuffleMode.FairUniformFirst => "随机播放 · 公平 · 均匀优先",
+            _ => "随机播放 · 不重复",
+        };
 
         /// <summary>切换音质并按新音质重新解析/加载当前曲目（音质变了必须换一个流）。</summary>
         public async Task SetQualityAsync(string quality)
@@ -2325,6 +2410,9 @@ namespace OsuPlayer.Game.Music
             // 本次加载请求的序号；加载失败时用它判断是否还有更新的请求在跑（有的话由它收尾）。
             long serial = ++playSerial;
 
+            // 记下这次真正要播的下标：等音轨真正开始后再交给随机选曲器计数（预取期间它不能变）。
+            int playingIndex = currentIndex;
+
             SongInfo song = Queue[currentIndex];
 
             // 手动调整过的 timing 优先（按 hash 记忆），覆盖谱面自带或分析得到的时间轴。
@@ -2334,6 +2422,7 @@ namespace OsuPlayer.Game.Music
             // 点歌拦截：歌名命中敏感词时不发起任何网络请求，也不打断当前正在播放的曲目，只提示。
             if (ContainsBlockedKeyword(song.Name))
             {
+                shuffleSelector.NoteFailed(playingIndex);
                 blockPlayback(song, serial);
                 return;
             }
@@ -2373,6 +2462,7 @@ namespace OsuPlayer.Game.Music
             {
                 if (await resolveOnlineUrlAsync(song, serial).ConfigureAwait(false) is not { } resolved)
                 {
+                    shuffleSelector.NoteFailed(playingIndex);
                     abortPlayback(serial, song, "解析播放地址失败");
                     return;
                 }
@@ -2400,6 +2490,7 @@ namespace OsuPlayer.Game.Music
                 AppLog.Player.Add($"音频流加载异常：{describe(song)}：{AppLog.SafeUrl(url)}", LogLevel.Error, e);
                 invalidateCachedUrl(song);
                 StatusText.Value = "音频流加载失败";
+                shuffleSelector.NoteFailed(playingIndex);
                 abortPlayback(serial, song, "音频流加载异常");
                 return;
             }
@@ -2409,6 +2500,7 @@ namespace OsuPlayer.Game.Music
                 AppLog.Player.Add($"音频流加载失败（trackStore 返回 null）：{describe(song)}：{AppLog.SafeUrl(url)}", LogLevel.Error);
                 invalidateCachedUrl(song);
                 StatusText.Value = "音频流加载失败";
+                shuffleSelector.NoteFailed(playingIndex);
                 abortPlayback(serial, song, "音频流加载失败");
                 return;
             }
@@ -2449,6 +2541,10 @@ namespace OsuPlayer.Game.Music
                 track.Start();
                 IsPlaying.Value = true;
                 trackSwitchInProgress = false;
+
+                // 到这里才算「播过了」：随机播放的计数与回退轨迹都在这一笔上提交，
+                // 加载失败/被拦截的曲目不会污染公平分配的计数。
+                shuffleSelector.NoteStarted(playingIndex);
 
                 // 解码开始后 track.Length 才可靠，用它校正片段长度与进度条总时长。
                 syncPreviewLimit(track);
@@ -3526,6 +3622,12 @@ namespace OsuPlayer.Game.Music
                     track.Seek(0);
                     track.Start();
                     endHandled = false;
+                }
+                else if (Repeat.Value == RepeatMode.None)
+                {
+                    // 不循环 = 这一首播完就停，不自动跳下一首（手动点「下一首」仍然有效）。
+                    AppLog.Player.Add("不循环：曲目播放完成，停止播放");
+                    Schedule(fadeOutAndPause);
                 }
                 else
                 {

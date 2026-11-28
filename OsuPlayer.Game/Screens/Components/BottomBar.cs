@@ -22,7 +22,7 @@ namespace OsuPlayer.Game.Screens.Components
 {
     /// <summary>
     /// Bottom area, from top to bottom:
-    ///  - transport controls, horizontally centred on the window: 循环 上一首 暂停 下一首 音量
+    ///  - transport controls, horizontally centred on the window: 播放模式 上一首 暂停 下一首 音量
     ///  - one full-width row at the very bottom: 进度条（当前时间 + 拖动条 + 总时长）在左，
     ///    在线搜索歌词 / 喜欢 / 评论 / 倍数 / 音质 / 播放队列 六个图标在右
     /// </summary>
@@ -92,7 +92,7 @@ namespace OsuPlayer.Game.Screens.Components
 
             InternalChildren = new Drawable[]
             {
-                // Transport controls（图标版：循环 / 上一首 / 播放暂停 / 下一首 / 音量 + 滑块）。
+                // Transport controls（图标版：播放模式 / 上一首 / 播放暂停 / 下一首 / 音量 + 滑块）。
                 // 整行以窗口中线对称居中；往下挪一点，让整排图标落在圆饼描边之下。
                 new FillFlowContainer
                 {
@@ -226,6 +226,8 @@ namespace OsuPlayer.Game.Screens.Components
 
             player.IsPlaying.BindValueChanged(_ => updatePlayLabel(), true);
             player.Repeat.BindValueChanged(_ => updateRepeatLabel(), true);
+            // 随机档位在设置页改，底栏只借用它拼悬停文案。
+            player.Shuffle.BindValueChanged(_ => updateRepeatLabel());
             player.Tempo.BindValueChanged(_ => updateTempoLabel(), true);
             player.Quality.BindValueChanged(_ => updateQualityLabel(), true);
             player.Volume.BindValueChanged(_ => updateVolumeLabel(), true);
@@ -326,9 +328,9 @@ namespace OsuPlayer.Game.Screens.Components
         }
 
         /// <summary>
-        /// 循环方式只换图标：列表循环与单曲循环共用同一个环形 redo（osu! 自带的 FontAwesome5
+        /// 播放模式只换图标：列表循环与单曲循环共用同一个环形 redo（osu! 自带的 FontAwesome5
         /// 字体里 RedoAlt 与 Redo 几乎不可区分），单曲循环靠右下角数字角标「1」区分；
-        /// 不循环则是一根直线箭头。具体含义靠悬停说明补充。
+        /// 随机播放是交叉箭头，不循环则是一根直线箭头。具体含义靠悬停说明补充（随机还会带出挡位）。
         /// </summary>
         private void updateRepeatLabel()
         {
@@ -337,21 +339,25 @@ namespace OsuPlayer.Game.Screens.Components
                 case Music.RepeatMode.All:
                     repeatButton.Icon = FontAwesome.Solid.Redo;
                     repeatButton.BadgeText = string.Empty;
-                    repeatButton.TooltipText = "列表循环";
                     break;
 
                 case Music.RepeatMode.One:
                     repeatButton.Icon = FontAwesome.Solid.Redo;
                     repeatButton.BadgeText = "1";
-                    repeatButton.TooltipText = "单曲循环";
+                    break;
+
+                case Music.RepeatMode.Shuffle:
+                    repeatButton.Icon = FontAwesome.Solid.Random;
+                    repeatButton.BadgeText = string.Empty;
                     break;
 
                 default:
                     repeatButton.Icon = FontAwesome.Solid.LongArrowAltRight;
                     repeatButton.BadgeText = string.Empty;
-                    repeatButton.TooltipText = "不循环";
                     break;
             }
+
+            repeatButton.TooltipText = player.DescribeRepeat(player.Repeat.Value);
         }
 
         private void updateTempoLabel() => tempoButton.TooltipText = $"倍数 {player.Tempo.Value:0.00}";

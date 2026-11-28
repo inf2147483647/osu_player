@@ -1,0 +1,236 @@
+﻿  正在确定要还原的项目…
+  所有项目均是最新的，无法还原。
+  OsuPlayer.Resources -> C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Resources\bin\Release\net10.0\OsuPlayer.Resources.dll
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Music\BeatSync\BeatmapTraining.cs(166,73): warning CS1573: 参数“mapDirectory”在“BeatmapTraining.ExportBeatFeaturesAsync(string, string, bool, string?, CancellationToken)”的 XML 注释中没有匹配的 param 标记(但其他参数有) [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Music\BeatSync\BeatmapTraining.cs(166,94): warning CS1573: 参数“outputDirectory”在“BeatmapTraining.ExportBeatFeaturesAsync(string, string, bool, string?, CancellationToken)”的 XML 注释中没有匹配的 param 标记(但其他参数有) [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Music\BeatSync\BeatmapTraining.cs(167,71): warning CS1573: 参数“evalGrid”在“BeatmapTraining.ExportBeatFeaturesAsync(string, string, bool, string?, CancellationToken)”的 XML 注释中没有匹配的 param 标记(但其他参数有) [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Music\BeatSync\BeatmapTraining.cs(168,84): warning CS1573: 参数“ct”在“BeatmapTraining.ExportBeatFeaturesAsync(string, string, bool, string?, CancellationToken)”的 XML 注释中没有匹配的 param 标记(但其他参数有) [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Music\BeatSync\BeatmapTraining.cs(382,89): warning CS1573: 参数“progress”在“BeatmapTraining.RunAsync(string, string, bool, int, TrainingProgress?, CancellationToken)”的 XML 注释中没有匹配的 param 标记(但其他参数有) [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Music\BeatSync\BeatmapTraining.cs(641,26): warning CS1574: XML 注释中有未能解析的 cref 特性“TryDetect(double[], IReadOnlyList{double}, out double)” [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Music\BeatSync\DownbeatModel.cs(90,33): warning CS1574: XML 注释中有未能解析的 cref 特性“feature_dim” [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Music\MusicPlayer.cs(1812,34): warning CS1574: XML 注释中有未能解析的 cref 特性“Tempo” [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Music\MusicPlayer.cs(1813,30): warning CS1574: XML 注释中有未能解析的 cref 特性“Frequency” [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Net\CaptchaBrowser.cs(26,60): warning CS0419: cref 特性中有不明确的引用:“Process.Start”。假定为“System.Diagnostics.Process.Start()”，但可能还与其他重载匹配，包括“System.Diagnostics.Process.Start(System.Diagnostics.ProcessStartInfo)”。 [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Screens\TrainingStatusScreen.cs(199,42): warning CA1416: 可在所有平台上访问此调用站点。"SystemMonitor.LogicalProcessors" 仅在 'windows' 上受支持。 (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1416) [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Screens\TrainingStatusScreen.cs(253,39): warning CA1416: 可在所有平台上访问此调用站点。"SystemMonitor.TemperatureUnavailable" 仅在 'windows' 上受支持。 (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1416) [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Screens\TrainingStatusScreen.cs(33,50): warning CA1416: 可在所有平台上访问此调用站点。"SystemMonitor" 仅在 'windows' 上受支持。 (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1416) [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Screens\TrainingStatusScreen.cs(251,69): warning CA1416: 可在所有平台上访问此调用站点。"SystemMonitor.TemperatureSource" 仅在 'windows' 上受支持。 (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1416) [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Screens\TrainingStatusScreen.cs(247,40): warning CA1416: 可在所有平台上访问此调用站点。"SystemMonitor.CpuUsage" 仅在 'windows' 上受支持。 (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1416) [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Screens\TrainingStatusScreen.cs(198,37): warning CA1416: 可在所有平台上访问此调用站点。"SystemMonitor.CpuName" 仅在 'windows' 上受支持。 (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1416) [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Screens\TrainingStatusScreen.cs(230,13): warning CA1416: 可在所有平台上访问此调用站点。"SystemMonitor.Sample()" 仅在 'windows' 上受支持。 (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1416) [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Screens\TrainingStatusScreen.cs(248,40): warning CA1416: 可在所有平台上访问此调用站点。"SystemMonitor.WorkingSetBytes" 仅在 'windows' 上受支持。 (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1416) [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\Screens\TrainingStatusScreen.cs(250,17): warning CA1416: 可在所有平台上访问此调用站点。"SystemMonitor.Temperature" 仅在 'windows' 上受支持。 (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1416) [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\OsuPlayer.Game.csproj]
+  OsuPlayer.Game -> C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\bin\Release\net10.0\OsuPlayer.Game.dll
+  OsuPlayer.Android -> C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Android\bin\Release\net10.0-android\android-arm64\OsuPlayer.Android.dll
+  OsuPlayer.Resources -> C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Resources\bin\Release\net10.0\OsuPlayer.Resources.dll
+  OsuPlayer.Game -> C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Game\bin\Release\net10.0\OsuPlayer.Game.dll
+  优化程序集以调整大小可能会更改应用的行为。请务必在发布后进行测试。请参阅: https://aka.ms/dotnet-illink
+  正在优化程序集以调整大小。此过程可能需要一段时间。
+  [1/207] _Microsoft.Android.Resource.Designer.dll -> _Microsoft.Android.Resource.Designer.dll.so
+  [2/207] BlackSharp.Core.dll -> BlackSharp.Core.dll.so
+  [3/207] K4os.Compression.LZ4.dll -> K4os.Compression.LZ4.dll.so
+  [4/207] JetBrains.Annotations.dll -> JetBrains.Annotations.dll.so
+  [5/207] DiffPlex.dll -> DiffPlex.dll.so
+  [6/207] OsuPlayer.Resources.dll -> OsuPlayer.Resources.dll.so
+  [7/207] Humanizer.dll -> Humanizer.dll.so
+  [8/207] HtmlAgilityPack.dll -> HtmlAgilityPack.dll.so
+  [9/207] OsuPlayer.Android.dll -> OsuPlayer.Android.dll.so
+  [10/207] HidSharpCore.dll -> HidSharpCore.dll.so
+  [11/207] Microsoft.AspNetCore.Http.Connections.Client.dll -> Microsoft.AspNetCore.Http.Connections.Client.dll.so
+  [12/207] DiskInfoToolkit.dll -> DiskInfoToolkit.dll.so
+  [13/207] Microsoft.AspNetCore.Connections.Abstractions.dll -> Microsoft.AspNetCore.Connections.Abstractions.dll.so
+  [14/207] MessagePack.Annotations.dll -> MessagePack.Annotations.dll.so
+  [15/207] HidSharp.dll -> HidSharp.dll.so
+  [16/207] FFmpeg.AutoGen.dll -> FFmpeg.AutoGen.dll.so
+  [17/207] OsuPlayer.Game.dll -> OsuPlayer.Game.dll.so
+  [18/207] Markdig.dll -> Markdig.dll.so
+  [19/207] AutoMapper.dll -> AutoMapper.dll.so
+  [20/207] Microsoft.AspNetCore.SignalR.Protocols.NewtonsoftJson.dll -> Microsoft.AspNetCore.SignalR.Protocols.NewtonsoftJson.dll.so
+  [21/207] Microsoft.AspNetCore.SignalR.Protocols.MessagePack.dll -> Microsoft.AspNetCore.SignalR.Protocols.MessagePack.dll.so
+  [22/207] Microsoft.AspNetCore.Http.Connections.Common.dll -> Microsoft.AspNetCore.Http.Connections.Common.dll.so
+  [23/207] Microsoft.AspNetCore.SignalR.Client.dll -> Microsoft.AspNetCore.SignalR.Client.dll.so
+  [24/207] Microsoft.Extensions.Features.dll -> Microsoft.Extensions.Features.dll.so
+  [25/207] Microsoft.Diagnostics.NETCore.Client.dll -> Microsoft.Diagnostics.NETCore.Client.dll.so
+  [26/207] Microsoft.AspNetCore.SignalR.Protocols.Json.dll -> Microsoft.AspNetCore.SignalR.Protocols.Json.dll.so
+  [27/207] Microsoft.AspNetCore.SignalR.Common.dll -> Microsoft.AspNetCore.SignalR.Common.dll.so
+  [28/207] Microsoft.Extensions.Logging.Abstractions.dll -> Microsoft.Extensions.Logging.Abstractions.dll.so
+  [29/207] Microsoft.AspNetCore.SignalR.Client.Core.dll -> Microsoft.AspNetCore.SignalR.Client.Core.dll.so
+  [30/207] Microsoft.Extensions.DependencyInjection.Abstractions.dll -> Microsoft.Extensions.DependencyInjection.Abstractions.dll.so
+  [31/207] Microsoft.Extensions.DependencyInjection.dll -> Microsoft.Extensions.DependencyInjection.dll.so
+  [32/207] MessagePack.dll -> MessagePack.dll.so
+  [33/207] Microsoft.Extensions.Primitives.dll -> Microsoft.Extensions.Primitives.dll.so
+  [34/207] Microsoft.Extensions.Logging.dll -> Microsoft.Extensions.Logging.dll.so
+  [35/207] Microsoft.Extensions.Options.dll -> Microsoft.Extensions.Options.dll.so
+  [36/207] Microsoft.Extensions.ObjectPool.dll -> Microsoft.Extensions.ObjectPool.dll.so
+  [37/207] Microsoft.Diagnostics.Runtime.dll -> Microsoft.Diagnostics.Runtime.dll.so
+  [38/207] Microsoft.ML.OnnxRuntime.dll -> Microsoft.ML.OnnxRuntime.dll.so
+  [39/207] Microsoft.NET.StringTools.dll -> Microsoft.NET.StringTools.dll.so
+  [40/207] Mono.Posix.NETStandard.dll -> Mono.Posix.NETStandard.dll.so
+  [41/207] nunit.framework.legacy.dll -> nunit.framework.legacy.dll.so
+  [42/207] Commons.Music.Midi.dll -> Commons.Music.Midi.dll.so
+  [43/207] ppy.ManagedBass.Mix.dll -> ppy.ManagedBass.Mix.dll.so
+  [44/207] OpenTabletDriver.Native.dll -> OpenTabletDriver.Native.dll.so
+  [45/207] OpenTabletDriver.Plugin.dll -> OpenTabletDriver.Plugin.dll.so
+  [46/207] OpenTabletDriver.dll -> OpenTabletDriver.dll.so
+  [47/207] ppy.ManagedBass.Fx.dll -> ppy.ManagedBass.Fx.dll.so
+  [48/207] ppy.ManagedBass.Wasapi.dll -> ppy.ManagedBass.Wasapi.dll.so
+  [49/207] OpenTabletDriver.Configurations.dll -> OpenTabletDriver.Configurations.dll.so
+  [50/207] Microsoft.Data.Sqlite.dll -> Microsoft.Data.Sqlite.dll.so
+  [51/207] osu.Framework.Android.dll -> osu.Framework.Android.dll.so
+  [52/207] ppy.ManagedBass.dll -> ppy.ManagedBass.dll.so
+  [53/207] Microsoft.Toolkit.HighPerformance.dll -> Microsoft.Toolkit.HighPerformance.dll.so
+  [54/207] Newtonsoft.Json.dll -> Newtonsoft.Json.dll.so
+  [55/207] SDL2-CS.dll -> SDL2-CS.dll.so
+  [56/207] ppy.Veldrid.MetalBindings.dll -> ppy.Veldrid.MetalBindings.dll.so
+  [57/207] ppy.Veldrid.OpenGLBindings.dll -> ppy.Veldrid.OpenGLBindings.dll.so
+  [58/207] ppy.Veldrid.SPIRV.dll -> ppy.Veldrid.SPIRV.dll.so
+  [59/207] ppy.Veldrid.dll -> ppy.Veldrid.dll.so
+  [60/207] vk.dll -> vk.dll.so
+  [61/207] RAMSPDToolkit-NDD.dll -> RAMSPDToolkit-NDD.dll.so
+  [62/207] osu.Game.Resources.dll -> osu.Game.Resources.dll.so
+  [63/207] nunit.framework.dll -> nunit.framework.dll.so
+  [64/207] SharpFNT.dll -> SharpFNT.dll.so
+  [65/207] SDL3-CS.dll -> SDL3-CS.dll.so
+  [66/207] Remotion.Linq.dll -> Remotion.Linq.dll.so
+  [67/207] SQLitePCLRaw.batteries_v2.dll -> SQLitePCLRaw.batteries_v2.dll.so
+  [68/207] SQLitePCLRaw.core.dll -> SQLitePCLRaw.core.dll.so
+  [69/207] Sentry.dll -> Sentry.dll.so
+  [70/207] Sentry.Android.AssemblyReader.dll -> Sentry.Android.AssemblyReader.dll.so
+  [71/207] SharpCompress.dll -> SharpCompress.dll.so
+  [72/207] MongoDB.Bson.dll -> MongoDB.Bson.dll.so
+  [73/207] SQLitePCLRaw.provider.e_sqlite3.dll -> SQLitePCLRaw.provider.e_sqlite3.dll.so
+  [74/207] Sentry.Bindings.Android.dll -> Sentry.Bindings.Android.dll.so
+  [75/207] SharpGen.Runtime.dll -> SharpGen.Runtime.dll.so
+  [76/207] Realm.dll -> Realm.dll.so
+  [77/207] SharpGen.Runtime.COM.dll -> SharpGen.Runtime.COM.dll.so
+  [78/207] StbiSharp.dll -> StbiSharp.dll.so
+  [79/207] System.CodeDom.dll -> System.CodeDom.dll.so
+  [80/207] System.Management.dll -> System.Management.dll.so
+  [81/207] SixLabors.ImageSharp.dll -> SixLabors.ImageSharp.dll.so
+  [82/207] Vortice.D3DCompiler.dll -> Vortice.D3DCompiler.dll.so
+  [83/207] Xamarin.AndroidX.Lifecycle.Common.Jvm.dll -> Xamarin.AndroidX.Lifecycle.Common.Jvm.dll.so
+  [84/207] Vortice.Direct3D11.dll -> Vortice.Direct3D11.dll.so
+  [85/207] Vortice.DirectX.dll -> Vortice.DirectX.dll.so
+  [86/207] osuTK.dll -> osuTK.dll.so
+  [87/207] TagLibSharp.dll -> TagLibSharp.dll.so
+  [88/207] Vortice.DXGI.dll -> Vortice.DXGI.dll.so
+  [89/207] Vortice.Mathematics.dll -> Vortice.Mathematics.dll.so
+  [90/207] System.Numerics.Tensors.dll -> System.Numerics.Tensors.dll.so
+  [91/207] Xamarin.AndroidX.Window.dll -> Xamarin.AndroidX.Window.dll.so
+  [92/207] Xamarin.Kotlin.StdLib.dll -> Xamarin.Kotlin.StdLib.dll.so
+  [93/207] Xamarin.KotlinX.Coroutines.Core.Jvm.dll -> Xamarin.KotlinX.Coroutines.Core.Jvm.dll.so
+  [94/207] Microsoft.Win32.Registry.dll -> Microsoft.Win32.Registry.dll.so
+  [95/207] Microsoft.Win32.Primitives.dll -> Microsoft.Win32.Primitives.dll.so
+  [96/207] Microsoft.CSharp.dll -> Microsoft.CSharp.dll.so
+  [97/207] Xamarin.AndroidX.Core.dll -> Xamarin.AndroidX.Core.dll.so
+  [98/207] System.ComponentModel.Primitives.dll -> System.ComponentModel.Primitives.dll.so
+  [99/207] System.Collections.NonGeneric.dll -> System.Collections.NonGeneric.dll.so
+  [100/207] System.ComponentModel.EventBasedAsync.dll -> System.ComponentModel.EventBasedAsync.dll.so
+  [101/207] System.ComponentModel.Annotations.dll -> System.ComponentModel.Annotations.dll.so
+  [102/207] System.ComponentModel.dll -> System.ComponentModel.dll.so
+  [103/207] System.Console.dll -> System.Console.dll.so
+  [104/207] System.ComponentModel.TypeConverter.dll -> System.ComponentModel.TypeConverter.dll.so
+  [105/207] System.Collections.Concurrent.dll -> System.Collections.Concurrent.dll.so
+  [106/207] System.Diagnostics.Debug.dll -> System.Diagnostics.Debug.dll.so
+  [107/207] System.Collections.Specialized.dll -> System.Collections.Specialized.dll.so
+  [108/207] System.Diagnostics.DiagnosticSource.dll -> System.Diagnostics.DiagnosticSource.dll.so
+  [109/207] System.Diagnostics.Process.dll -> System.Diagnostics.Process.dll.so
+  [110/207] System.Core.dll -> System.Core.dll.so
+  [111/207] System.Diagnostics.Tracing.dll -> System.Diagnostics.Tracing.dll.so
+  [112/207] System.Diagnostics.TextWriterTraceListener.dll -> System.Diagnostics.TextWriterTraceListener.dll.so
+  [113/207] System.Data.Common.dll -> System.Data.Common.dll.so
+  [114/207] System.Diagnostics.StackTrace.dll -> System.Diagnostics.StackTrace.dll.so
+  [115/207] System.Diagnostics.Tools.dll -> System.Diagnostics.Tools.dll.so
+  [116/207] System.Collections.dll -> System.Collections.dll.so
+  [117/207] System.Diagnostics.TraceSource.dll -> System.Diagnostics.TraceSource.dll.so
+  [118/207] System.Drawing.dll -> System.Drawing.dll.so
+  [119/207] System.IO.Compression.Brotli.dll -> System.IO.Compression.Brotli.dll.so
+  [120/207] System.IO.Compression.ZipFile.dll -> System.IO.Compression.ZipFile.dll.so
+  [121/207] System.Formats.Asn1.dll -> System.Formats.Asn1.dll.so
+  [122/207] System.Drawing.Primitives.dll -> System.Drawing.Primitives.dll.so
+  [123/207] System.IO.Compression.dll -> System.IO.Compression.dll.so
+  [124/207] osu.Framework.dll -> osu.Framework.dll.so
+  [125/207] System.IO.dll -> System.IO.dll.so
+  [126/207] System.IO.FileSystem.DriveInfo.dll -> System.IO.FileSystem.DriveInfo.dll.so
+  [127/207] System.IO.FileSystem.Watcher.dll -> System.IO.FileSystem.Watcher.dll.so
+  [128/207] System.IO.Pipelines.dll -> System.IO.Pipelines.dll.so
+  [129/207] System.IO.Pipes.dll -> System.IO.Pipes.dll.so
+  [130/207] System.IO.FileSystem.dll -> System.IO.FileSystem.dll.so
+  [131/207] System.IO.MemoryMappedFiles.dll -> System.IO.MemoryMappedFiles.dll.so
+  [132/207] System.Net.HttpListener.dll -> System.Net.HttpListener.dll.so
+  [133/207] System.Linq.AsyncEnumerable.dll -> System.Linq.AsyncEnumerable.dll.so
+  [134/207] System.Collections.Immutable.dll -> System.Collections.Immutable.dll.so
+  [135/207] System.Net.NetworkInformation.dll -> System.Net.NetworkInformation.dll.so
+  [136/207] System.Memory.dll -> System.Memory.dll.so
+  [137/207] System.Net.Quic.dll -> System.Net.Quic.dll.so
+  [138/207] System.Net.Ping.dll -> System.Net.Ping.dll.so
+  [139/207] System.Net.NameResolution.dll -> System.Net.NameResolution.dll.so
+  [140/207] System.Net.Requests.dll -> System.Net.Requests.dll.so
+  [141/207] System.Linq.Queryable.dll -> System.Linq.Queryable.dll.so
+  [142/207] System.Net.Primitives.dll -> System.Net.Primitives.dll.so
+  [143/207] System.Net.Security.dll -> System.Net.Security.dll.so
+  [144/207] System.Net.WebHeaderCollection.dll -> System.Net.WebHeaderCollection.dll.so
+  [145/207] System.Net.Sockets.dll -> System.Net.Sockets.dll.so
+  [146/207] System.Net.ServerSentEvents.dll -> System.Net.ServerSentEvents.dll.so
+  [147/207] System.Net.WebProxy.dll -> System.Net.WebProxy.dll.so
+  [148/207] System.Linq.Expressions.dll -> System.Linq.Expressions.dll.so
+  [149/207] System.Numerics.Vectors.dll -> System.Numerics.Vectors.dll.so
+  [150/207] System.Net.WebSockets.dll -> System.Net.WebSockets.dll.so
+  [151/207] System.Net.WebSockets.Client.dll -> System.Net.WebSockets.Client.dll.so
+  [152/207] System.Reflection.Emit.Lightweight.dll -> System.Reflection.Emit.Lightweight.dll.so
+  [153/207] System.Net.Http.dll -> System.Net.Http.dll.so
+  [154/207] System.Reflection.Emit.ILGeneration.dll -> System.Reflection.Emit.ILGeneration.dll.so
+  [155/207] System.ObjectModel.dll -> System.ObjectModel.dll.so
+  [156/207] System.Reflection.Extensions.dll -> System.Reflection.Extensions.dll.so
+  [157/207] System.Reflection.Emit.dll -> System.Reflection.Emit.dll.so
+  [158/207] System.Private.Xml.Linq.dll -> System.Private.Xml.Linq.dll.so
+  [159/207] System.Private.Uri.dll -> System.Private.Uri.dll.so
+  [160/207] System.Reflection.dll -> System.Reflection.dll.so
+  [161/207] System.Reflection.Metadata.dll -> System.Reflection.Metadata.dll.so
+  [162/207] System.Private.DataContractSerialization.dll -> System.Private.DataContractSerialization.dll.so
+  [163/207] System.Reflection.Primitives.dll -> System.Reflection.Primitives.dll.so
+  [164/207] System.Resources.ResourceManager.dll -> System.Resources.ResourceManager.dll.so
+  [165/207] System.Runtime.CompilerServices.Unsafe.dll -> System.Runtime.CompilerServices.Unsafe.dll.so
+  [166/207] System.Runtime.Intrinsics.dll -> System.Runtime.Intrinsics.dll.so
+  [167/207] System.Runtime.InteropServices.RuntimeInformation.dll -> System.Runtime.InteropServices.RuntimeInformation.dll.so
+  [168/207] System.Runtime.Serialization.Primitives.dll -> System.Runtime.Serialization.Primitives.dll.so
+  [169/207] System.Runtime.Loader.dll -> System.Runtime.Loader.dll.so
+  [170/207] System.Runtime.Serialization.dll -> System.Runtime.Serialization.dll.so
+  [171/207] System.Runtime.dll -> System.Runtime.dll.so
+  [172/207] System.Private.Xml.dll -> System.Private.Xml.dll.so
+  [173/207] System.Runtime.Numerics.dll -> System.Runtime.Numerics.dll.so
+  [174/207] System.Runtime.Extensions.dll -> System.Runtime.Extensions.dll.so
+  [175/207] System.Runtime.Serialization.Formatters.dll -> System.Runtime.Serialization.Formatters.dll.so
+  [176/207] System.Runtime.InteropServices.dll -> System.Runtime.InteropServices.dll.so
+  [177/207] System.Linq.dll -> System.Linq.dll.so
+  [178/207] System.Security.Claims.dll -> System.Security.Claims.dll.so
+  [179/207] System.Security.Principal.Windows.dll -> System.Security.Principal.Windows.dll.so
+  [180/207] System.Text.Encoding.Extensions.dll -> System.Text.Encoding.Extensions.dll.so
+  [181/207] System.Security.Principal.dll -> System.Security.Principal.dll.so
+  [182/207] System.Text.Encoding.CodePages.dll -> System.Text.Encoding.CodePages.dll.so
+  [183/207] System.Threading.Overlapped.dll -> System.Threading.Overlapped.dll.so
+  [184/207] System.Text.Encodings.Web.dll -> System.Text.Encodings.Web.dll.so
+  [185/207] System.Text.Encoding.dll -> System.Text.Encoding.dll.so
+  [186/207] System.Security.Cryptography.dll -> System.Security.Cryptography.dll.so
+  [187/207] System.Threading.Thread.dll -> System.Threading.Thread.dll.so
+  [188/207] System.Threading.dll -> System.Threading.dll.so
+  [189/207] System.Web.HttpUtility.dll -> System.Web.HttpUtility.dll.so
+  [190/207] System.Threading.ThreadPool.dll -> System.Threading.ThreadPool.dll.so
+  [191/207] System.Xml.Linq.dll -> System.Xml.Linq.dll.so
+  [192/207] System.Xml.ReaderWriter.dll -> System.Xml.ReaderWriter.dll.so
+  [193/207] System.Threading.Tasks.Parallel.dll -> System.Threading.Tasks.Parallel.dll.so
+  [194/207] System.Threading.Channels.dll -> System.Threading.Channels.dll.so
+  [195/207] System.Xml.XDocument.dll -> System.Xml.XDocument.dll.so
+  [196/207] System.dll -> System.dll.so
+  [197/207] System.Xml.XPath.dll -> System.Xml.XPath.dll.so
+  [198/207] System.Xml.XmlSerializer.dll -> System.Xml.XmlSerializer.dll.so
+  [199/207] netstandard.dll -> netstandard.dll.so
+  [200/207] mscorlib.dll -> mscorlib.dll.so
+  [201/207] System.Text.RegularExpressions.dll -> System.Text.RegularExpressions.dll.so
+  [202/207] Mono.Android.Runtime.dll -> Mono.Android.Runtime.dll.so
+  [203/207] System.Text.Json.dll -> System.Text.Json.dll.so
+  [204/207] Java.Interop.dll -> Java.Interop.dll.so
+  [205/207] Mono.Android.dll -> Mono.Android.dll.so
+  [206/207] osu.Game.dll -> osu.Game.dll.so
+  [207/207] System.Private.CoreLib.dll -> System.Private.CoreLib.dll.so
+C:\Program Files\dotnet\packs\Microsoft.Android.Sdk.Windows\36.1.118\tools\Xamarin.Android.Common.targets(2425,3): warning XA0141: Android 16 将需要 16 KB 页面大小，共享库 'libveldrid-spirv.so' 的页面大小不为 16 KB。请通知作者包含 'runtimes/android-arm64/native/libveldrid-spirv.so' 的 NuGet 包 'ppy.Veldrid.SPIRV' 版本 '1.0.15-g5911265ec3'。有关详细信息，请参阅 https://developer.android.com/guide/practices/page-sizes。 [C:\Users\inf2147483647\RiderProjects\osu_player\OsuPlayer.Android\OsuPlayer.Android.csproj]

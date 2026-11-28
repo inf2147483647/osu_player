@@ -685,6 +685,17 @@ namespace OsuPlayer.Game.Screens.Components
                 DisplayAsPercentage = true,
             });
 
+            // -------- 播放（应用特有） --------
+            children.Add(sectionHeader("播放"));
+
+            children.Add(new ShuffleModeDropdown
+            {
+                Caption = "随机播放方式",
+                HintText = "底栏播放模式切到「随机」时用哪一种挑歌：不重复 = 一轮内每首只播一次；"
+                           + "真随机 = 每次独立抽取；公平两种按播放次数分配，随机优先人人有机会、均匀优先让播得最少的先播",
+                Current = player.Shuffle,
+            });
+
             // -------- 图形（osu! 图形分区） --------
             children.Add(sectionHeader("图形"));
 
@@ -3001,6 +3012,21 @@ namespace OsuPlayer.Game.Screens.Components
             {
                 BpmDetectionMode.Native => "原生（纯 C# 频谱分析）",
                 BpmDetectionMode.Onnx => "ONNX（Beat This! 节拍模型）",
+                _ => base.GenerateItemText(item),
+            };
+        }
+
+        /// <summary>
+        /// 随机播放挡位下拉框：不重复 / 真随机 / 公平·随机优先 / 公平·均匀优先。
+        /// </summary>
+        private partial class ShuffleModeDropdown : FormEnumDropdown<ShuffleMode>
+        {
+            protected override LocalisableString GenerateItemText(ShuffleMode item) => item switch
+            {
+                ShuffleMode.NoRepeat => "不重复（一轮内每首一次）",
+                ShuffleMode.TrueRandom => "真随机（每次独立抽取）",
+                ShuffleMode.FairRandomFirst => "公平 · 随机优先",
+                ShuffleMode.FairUniformFirst => "公平 · 均匀优先",
                 _ => base.GenerateItemText(item),
             };
         }
