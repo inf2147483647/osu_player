@@ -792,6 +792,309 @@ namespace OsuPlayer.Game.Music
         private static string describe(SongInfo? song)
             => song is null ? "(空)" : $"《{song.Name}》- {song.Artist} [{song.Hash[..Math.Min(8, song.Hash.Length)]}]";
 
+        // -------- 音乐盲盒 --------
+
+        /// <summary>盲盒一次抽取的结果：抽中的曲目，以及为它跳过的不可能播放的候选数。</summary>
+        public sealed record BlindBoxResult(SongInfo Song, int Skipped);
+
+        /// <summary>一次抽取最多换几轮候选（每轮重新等概率选一条来源）。</summary>
+        private const int blind_box_round_limit = 6;
+
+        /// <summary>
+        /// 每轮从候选里随机取几首去验证。固定条数是为了让各来源的抽样权重相同：
+        /// 首页刷歌一次只给 8 首、榜单页给 100 首，不固定的话返回条数多的入口会被严重放大。
+        /// </summary>
+        private const int blind_box_candidates_per_round = 4;
+
+        /// <summary>一次抽取最多向网关验证几首候选：每次验证都是一次播放地址请求。</summary>
+        private const int blind_box_probe_limit = 10;
+
+        /// <summary>盲盒的一条候选来源；抽取时各来源等概率，不在来源内部再做优先级排序。</summary>
+        private readonly record struct BlindBoxSource(string Name, Func<CancellationToken, Task<IReadOnlyList<SongInfo>>> Fetch);
+
+        private static readonly string[] blind_box_keywords = buildBlindBoxKeywords();
+
+        /// <summary>
+        /// 盲盒的随机检索词池（1005 个常用汉字 + 60 个双字词 + 38 个英文词，共一千一百多个）。搜索接口只能按关键词取，
+        /// 词池越厚、页码翻得越深，抽样面才越接近「曲库任意位置」，而不是首页那几首固定推荐。
+        /// 构建期的最后一步会把任何与 <see cref="BlockedKeywords"/> 沾边的词踢掉。
+        /// </summary>
+        private static string[] buildBlindBoxKeywords()
+        {
+            const string chinese =
+                // 歌名里常见的情绪 / 意象词
+                "爱心情梦夜光风花雪月云雨海天星火水山春秋夏冬温柔孤单思念回忆青春世界时间永远"
+                + "眼泪微笑故事远方故乡少年女孩男孩人生快乐寂寞自由旅行城市街角落日黄昏清晨晚风"
+                + "遗憾拥抱再见等待翅膀终点启程答案秘密宝藏英雄公主童话森林河流岛屿沙漠醒来沉醉"
+                + "燃烧闪烁安静喧闹平淡疯狂心动心跳呼吸距离幸福忧伤疲惫勇敢坚强脆弱如果谁为何因为"
+                + "所以但是然后终于曾经以后未来现在从前明天昨天江湖刀剑气场颜色照片教室走廊信笺"
+                + "字迹烟火人间山河故人旧梦窗外夏夜冬雪暖阳雨天彩虹平庸浪漫失落期待重逢告别奔跑"
+                + "归途月光烈酒香烟钢琴吉他午后咖啡电台电影派对周末假期旅行日记"
+                // 常用字扩充（覆盖通用歌名用字，避免抽样集中在少数几个词上）
+                + "的一是了我不人在他有这个上们来到时大地为子中你说生国年着就那和要她出也得里后自"
+                + "以会家可下而过天去能对小多然于心学么之都好看起发当没成只如事把还用第样道想作种"
+                + "开美总从无情己面最女但现前些所同日手又行意动方期它头经长儿回位分老因很给名法间"
+                + "知世什两次使身者被高已亲其进此话常与活正感见明问力理尔点文几定本公特做外孩相西"
+                + "果走将月十实向声车全信重三机工物气每并别真打太新比才便夫再书部水像眼等体却加电"
+                + "主界门利受听表德少克代员许先口由死写性马白或住难望教命结乐色更拉东神记处让母父"
+                + "应直字场平报友关放至张认接告入笑内英军候民岁往何度觉路带万边解叫任金快原吃妈变"
+                + "通师立象数四失满战远格士音轻目条呢病始达深完今提求清王化空业思切怎非找片罗钱吗"
+                + "语元喜曾离飞科言干流欢约各即指合反题必该论交终林请医晚制球决传画保读运及则房早"
+                + "院量苦布品近坐产答精视五连司巴奇管类未朋且婚台北队久乎越观落尽形影红爸百令周吧"
+                + "识步希亚术留市半热送兴造谈容极随演收首根讲整式取照办强石古华拿计您装似足双妻尼"
+                + "转诉米称丽客南领节衣站黑刻统断福城故历惊脸选包紧争另建维绝树系伤示愿持千史谁准"
+                + "联妇纪基买志静阿诗独复痛消社算义竟确酒需单治卡幸兰念举仅钟怕共毛句息功官待究跟"
+                + "穿室易游程号居考突皮哪费倒价图具刚脑歌响商礼细专黄块脚味灵改据般破引食仍存众注"
+                + "笔甚某沉血备习校默务土微须试怀料调广苏显赛查密议底列富错座参八除跑亮假印设线温"
+                + "虽掉京初养香停际致阳纸李纳验助激够严证帝饭忘趣支集丈木研班普导顿睡展跳获艺六波"
+                + "察群皇段急庭创区奥器谢弟店否害草排背止组州朝封睛板角况曲馆育忙质河续哥呼若推境"
+                + "遇标姐充围案伦护冷警贝雪索剧啊船险烟依斗值帮汉慢佛肯闻唱沙局伯族低玩资屋击速顾"
+                + "泪洲团圣旁堂兵七露园牛哭旅街劳型烈姑陈莫鱼异抱宝权鲁简态级票怪寻杀律胜份汽右洋"
+                + "范床舞秘午登楼贵吸责例追较职属渐左录丝牙党继托赶章智冲叶胡吉卖坚喝肉遗救修松临"
+                + "藏担戏善卫药悲敢靠伊村戴词森耳差短祖规窗散迷油旧适乡架恩投弹铁博雷府压超负勒杂"
+                + "洗采毫嘴毕九既状乱景席珍童顶派素脱农疑练野按犯拍征坏骨余承置臂彩灯巨琴免环姆暗"
+                + "换技翻束增忍餐洛塞缺忆判欧层付阵玛批岛项狗休懂武革良恶恋委拥娜妙探呀营退摇弄桌"
+                + "熟诺宣银势奖宫忽套康供优课鸟喊降困刘罪亡鞋健模败伴守挥鲜财孤枪禁恐伙杰迹妹";
+
+            // 汉字逐个成词（去重：词池里重复的字会让那个字被抽中的概率翻倍）。
+            var keywords = new List<string>(chinese.Length + 160);
+
+            foreach (char c in chinese.Distinct())
+                keywords.Add(c.ToString());
+
+            keywords.AddRange(new[]
+            {
+                // 英文词
+                "forever", "love", "dream", "night", "light", "rain", "flower", "summer", "winter",
+                "hello", "goodbye", "memory", "lonely", "happy", "sad", "angel", "star", "ocean",
+                "blue", "fire", "radio", "river", "moon", "sun", "wind", "snow", "kiss", "time",
+                "heart", "soul", "home", "road", "sky", "sea", "song", "story", "life", "young",
+                // 常见双字词（比单字更贴近真实歌名）
+                "月亮", "太阳", "玫瑰", "咖啡", "吉他", "钢琴", "电影", "少年", "青春", "远方",
+                "故乡", "晚安", "你好", "情歌", "告白", "星空", "烟火", "雨季", "花开", "心动",
+                "失恋", "暗恋", "热恋", "婚礼", "分手", "怀念", "旅行", "回家", "归途", "路口",
+                "海边", "山顶", "草原", "城市", "夜晚", "清晨", "天空", "彩虹", "雪花", "烈酒",
+                "香烟", "孤独", "温柔", "勇敢", "愿望", "祈祷", "告别", "重逢", "思念", "回忆",
+                "斑马", "鲸鱼", "夏天", "冬天", "春天", "秋天", "世界", "自由", "故事", "心跳",
+            });
+
+            // 硬性红线：词池里任何一个词都不得包含拦截关键词本身（「男娘」不会进池子）。
+            // 半边词（「男」「娘」这类单字）不算拦截词，照常保留在词池里。
+            // 这道闸门放在构建期，以后往词表里加词也不可能让被拦截的词进入检索。
+            return keywords
+                   .Where(word => word.Length > 0 && !ContainsBlockedKeyword(word))
+                   .Distinct(StringComparer.Ordinal)
+                   .ToArray();
+        }
+
+        /// <summary>榜单目录缓存（盲盒随机翻页用，避免每抽一次都重拉榜单列表）。</summary>
+        private IReadOnlyList<RankInfo>? blindBoxRanks;
+
+        private BlindBoxSource[]? kugouBlindBoxSources;
+        private BlindBoxSource[]? neteaseBlindBoxSources;
+
+        /// <summary>酷狗侧的候选来源：随机关键词检索 / 首页刷歌 / 随机榜单页 / 随机歌单。</summary>
+        private BlindBoxSource[] KugouBlindBoxSources => kugouBlindBoxSources ??=
+        [
+            new("随机关键词检索", blindBoxKugouSearchAsync),
+            new("首页刷歌", blindBoxKugouHomeAsync),
+            new("随机榜单页", blindBoxKugouRankAsync),
+            new("随机歌单", blindBoxKugouPlaylistAsync),
+        ];
+
+        /// <summary>网易云侧的候选来源：随机关键词检索 / 每日推荐 / 私人 FM / 随机歌单。</summary>
+        private BlindBoxSource[] NetEaseBlindBoxSources => neteaseBlindBoxSources ??=
+        [
+            new("随机关键词检索", blindBoxNetEaseSearchAsync),
+            new("每日推荐", blindBoxNetEaseRecommendAsync),
+            new("私人 FM", blindBoxNetEaseFmAsync),
+            new("随机歌单", blindBoxNetEasePlaylistAsync),
+        ];
+
+        /// <summary>
+        /// 音乐盲盒：从当前平台的曲库里随机抽一首可完整播放的歌并开始播放。
+        /// 付费未购买、会员专享而账号无权益、已下架等拿不到正式地址的曲目会被跳过并继续抽，
+        /// 只拿到试听片段也算不可播放（不拿 60 秒片段冒充抽中）。
+        /// 返回 null 表示连续多轮都没有可播放的曲目。
+        /// </summary>
+        public async Task<BlindBoxResult?> DrawBlindBoxSongAsync(Action<string>? onStatus = null,
+            CancellationToken ct = default)
+        {
+            BlindBoxSource[] sources = ActivePlatform.Value == MusicPlatform.NetEase
+                ? NetEaseBlindBoxSources
+                : KugouBlindBoxSources;
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int skipped = 0;
+            int probes = 0;
+
+            for (int round = 0; round < blind_box_round_limit; round++)
+            {
+                if (ct.IsCancellationRequested || probes >= blind_box_probe_limit)
+                    break;
+
+                // 每轮都重新随机选来源：入口等概率，不会因为上一轮选过谁而改变权重。
+                BlindBoxSource source = sources[Random.Shared.Next(sources.Length)];
+
+                onStatus?.Invoke(round == 0
+                    ? $"正在从曲库随机抽取（{source.Name}）…"
+                    : $"继续抽取（{source.Name}）…");
+
+                IReadOnlyList<SongInfo> candidates;
+
+                try
+                {
+                    candidates = await source.Fetch(ct).ConfigureAwait(false);
+                }
+                catch (Exception e)
+                {
+                    AppLog.Player.Add($"盲盒候选获取失败（{source.Name}）：{e.Message}", LogLevel.Important, e);
+                    continue;
+                }
+
+                // 每轮只随机取固定条数：来源返回 8 首还是 100 首，对抽中概率的影响都一样。
+                List<SongInfo> pool = candidates
+                    .Where(song => !string.IsNullOrEmpty(song.Hash) && !song.IsLocal)
+                    .Where(song => seen.Add(KeyOf(song)))
+                    .OrderBy(_ => Random.Shared.Next())
+                    .Take(blind_box_candidates_per_round)
+                    .ToList();
+
+                foreach (SongInfo song in pool)
+                {
+                    if (probes >= blind_box_probe_limit || ct.IsCancellationRequested)
+                        break;
+
+                    // 歌名或歌手命中拦截词：与点歌拦截保持一致，直接跳过、不验证也不播放。
+                    if (ContainsBlockedKeyword(song.Name) || ContainsBlockedKeyword(song.Artist))
+                    {
+                        skipped++;
+                        AppLog.Player.Add($"盲盒跳过（命中拦截词）：{describe(song)}", LogLevel.Important);
+                        continue;
+                    }
+
+                    probes++;
+                    onStatus?.Invoke($"正在验证《{song.Name}》…");
+
+                    if (!await blindBoxPlayableAsync(song, ct).ConfigureAwait(false))
+                    {
+                        skipped++;
+                        AppLog.Player.Add($"盲盒跳过（付费未购买或无可播放地址）：{describe(song)}");
+                        continue;
+                    }
+
+                    AppLog.Player.Add($"盲盒抽中：{describe(song)}（来源 {source.Name}，跳过 {skipped} 首）", LogLevel.Important);
+
+                    // 播放要落在更新线程上：PlayAtAsync 会重建队列并刷新绑定列表。
+                    Schedule(() => _ = PlayAtAsync([song], 0));
+
+                    return new BlindBoxResult(song, skipped);
+                }
+            }
+
+            AppLog.Player.Add($"盲盒没有抽到可播放的曲目（已跳过 {skipped} 首）", LogLevel.Important);
+            return null;
+        }
+
+        private static string randomKeyword() => blind_box_keywords[Random.Shared.Next(blind_box_keywords.Length)];
+
+        /// <summary>随机词 + 随机页 + 随机页大小：检索结果的第 N 页就是曲库任意位置的一批歌。</summary>
+        private async Task<IReadOnlyList<SongInfo>> blindBoxKugouSearchAsync(CancellationToken ct)
+            => KuGouMapper.SearchResults(await api.SearchSongsAsync(
+                randomKeyword(), Random.Shared.Next(1, 31), Random.Shared.Next(20, 51), ct).ConfigureAwait(false));
+
+        private async Task<IReadOnlyList<SongInfo>> blindBoxKugouHomeAsync(CancellationToken ct)
+            => KuGouMapper.HomeRecommend(await api.GetHomeRecommendAsync(50, ct).ConfigureAwait(false));
+
+        private async Task<IReadOnlyList<SongInfo>> blindBoxKugouRankAsync(CancellationToken ct)
+        {
+            blindBoxRanks ??= KuGouMapper.Ranks(await api.GetRankListAsync(ct).ConfigureAwait(false));
+
+            if (blindBoxRanks.Count == 0)
+                return [];
+
+            long rankId = blindBoxRanks[Random.Shared.Next(blindBoxRanks.Count)].Id;
+
+            return KuGouMapper.RankTracks(
+                await api.GetRankSongsAsync(rankId, Random.Shared.Next(1, 10), 100, ct).ConfigureAwait(false));
+        }
+
+        private async Task<IReadOnlyList<SongInfo>> blindBoxKugouPlaylistAsync(CancellationToken ct)
+        {
+            IReadOnlyList<PlaylistInfo> playlists = KuGouMapper.Playlists(
+                await api.GetRecommendedPlaylistsAsync(0, Random.Shared.Next(1, 4), 30, ct).ConfigureAwait(false));
+
+            if (playlists.Count == 0)
+                return [];
+
+            PlaylistInfo pick = playlists[Random.Shared.Next(playlists.Count)];
+
+            // 歌单可能上千首：只随机翻一页，不整单拉取。
+            return KuGouMapper.PlaylistTracks(
+                await api.GetPlaylistTracksAsync(pick.CollectionId, Random.Shared.Next(1, 11), 100, ct).ConfigureAwait(false));
+        }
+
+        private Task<IReadOnlyList<SongInfo>> blindBoxNetEaseSearchAsync(CancellationToken ct)
+            => netease.SearchAsync(randomKeyword(), ct);
+
+        private Task<IReadOnlyList<SongInfo>> blindBoxNetEaseRecommendAsync(CancellationToken ct)
+            => netease.GetRecommendAsync(50, ct);
+
+        private Task<IReadOnlyList<SongInfo>> blindBoxNetEaseFmAsync(CancellationToken ct)
+            => netease.GetPersonalFmAsync(ct);
+
+        private Task<IReadOnlyList<SongInfo>> blindBoxNetEasePlaylistAsync(CancellationToken ct)
+            => netease.GetRandomPlaylistTracksAsync(ct);
+
+        /// <summary>
+        /// 验证一首随机候选能否<b>完整</b>播放，并把解析到的地址写进缓存，抽中后播放不用再请求一次。
+        /// 没有正式地址（付费未购买 / 会员曲目无权益 / 版权下架）或网易云只给试听片段时返回 false。
+        /// </summary>
+        private async Task<bool> blindBoxPlayableAsync(SongInfo song, CancellationToken ct)
+        {
+            if (cachedUrl(song) is not null)
+                return true;
+
+            string key = prefetchKey(song, Quality.Value);
+
+            try
+            {
+                if (song.Platform == MusicPlatform.NetEase)
+                {
+                    NetEasePlayUrl result = await netease
+                        .GetPlayUrlAsync(song, effectiveQuality(song, Quality.Value), ct).ConfigureAwait(false);
+
+                    // freeTrialInfo 存在 = 付费/会员曲目且账号没有权益，接口只给了片段。
+                    if (string.IsNullOrEmpty(result.Url) || result.Preview)
+                        return false;
+
+                    urlCache[key] = (result.Url, DateTime.UtcNow + url_lifetime);
+                }
+                else
+                {
+                    JObject response = await api
+                        .GetSongUrlAsync(song.Hash, Quality.Value, song.AlbumAudioId, ct: ct).ConfigureAwait(false);
+
+                    if (response["url"] is not JArray { Count: > 0 } urls)
+                    {
+                        // 命中风控（errcode 20028）时也要让主播放链路知道，否则后续点歌会继续被拒。
+                        verificationRequiredHasBeenRaised(response);
+                        return false;
+                    }
+
+                    urlCache[key] = (urls[0]!.ToString(), DateTime.UtcNow + url_lifetime);
+                }
+            }
+            catch (Exception e)
+            {
+                AppLog.Player.Add($"盲盒验证播放地址失败：{describe(song)}：{e.Message}", LogLevel.Important, e);
+                return false;
+            }
+
+            queueStateSave();
+            return true;
+        }
+
         // -------- 播放队列 --------
         public async Task PlayAtAsync(IReadOnlyList<SongInfo> songs, int index)
         {

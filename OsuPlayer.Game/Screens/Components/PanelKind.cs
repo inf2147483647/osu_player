@@ -11,6 +11,7 @@ namespace OsuPlayer.Game.Screens.Components
         Liked,
         History,
         Playlists,
+        BlindBox,
         Queue,
         LyricsSearch,
         Account,

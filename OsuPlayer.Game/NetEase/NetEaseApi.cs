@@ -240,6 +240,32 @@ namespace OsuPlayer.Game.NetEase
             return NetEaseMapper.Toplists(response);
         }
 
+        /// <summary>
+        /// 歌单广场里随机一个歌单的头几十首曲目。只读详情接口自带的 <c>playlist.tracks</c>，
+        /// 不做按 trackIds 分批补全——盲盒只需要一批随机候选，整单拉取上千首没有必要。
+        /// </summary>
+        public async Task<IReadOnlyList<SongInfo>> GetRandomPlaylistTracksAsync(CancellationToken cancellationToken = default)
+        {
+            IReadOnlyList<PlaylistInfo> playlists = await GetPlaylistsAsync(50, cancellationToken).ConfigureAwait(false);
+
+            if (playlists.Count == 0)
+                return [];
+
+            PlaylistInfo pick = playlists[Random.Shared.Next(playlists.Count)];
+
+            JObject response = await client.PostAsync("/weapi/v6/playlist/detail", new JObject
+            {
+                ["id"] = pick.CollectionId,
+                ["n"] = 100000,
+                ["s"] = 8,
+            }, cancellationToken).ConfigureAwait(false);
+
+            IReadOnlyList<SongInfo> tracks = NetEaseMapper.PlaylistTracks(response);
+            AppLog.NetEase.Add($"盲盒随机歌单：{pick.Name}，候选 {tracks.Count} 首");
+
+            return tracks;
+        }
+
         public async Task<IReadOnlyList<SongInfo>> GetPlaylistTracksAsync(string id,
             CancellationToken cancellationToken = default)
         {

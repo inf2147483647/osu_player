@@ -334,6 +334,7 @@ namespace OsuPlayer.Game.Screens.Components
             PanelKind.Liked => "我的喜欢",
             PanelKind.History => "播放历史",
             PanelKind.Playlists => "歌单广场",
+            PanelKind.BlindBox => "音乐盲盒",
             PanelKind.Queue => "播放队列",
             PanelKind.LyricsSearch => "在线歌词",
             PanelKind.Account => "账号",
@@ -392,6 +393,10 @@ namespace OsuPlayer.Game.Screens.Components
 
                 case PanelKind.Playlists:
                     buildPlaylists();
+                    break;
+
+                case PanelKind.BlindBox:
+                    buildBlindBox();
                     break;
 
                 case PanelKind.Queue:
@@ -552,6 +557,114 @@ namespace OsuPlayer.Game.Screens.Components
                 finally
                 {
                     refreshButton.Enabled.Value = true;
+                }
+            }
+        }
+
+        // -------- 音乐盲盒 --------
+
+        /// <summary>
+        /// 盲盒页：一个「抽取音乐」按钮 + 抽取状态 + 抽中曲目。抽取、跳过付费曲目等逻辑都在
+        /// <see cref="MusicPlayer.DrawBlindBoxSongAsync"/> 里，这里只负责展示进度与结果。
+        /// </summary>
+        private void buildBlindBox()
+        {
+            int version = contentVersion;
+
+            contentHost.Clear();
+
+            var drawButton = new UiTextButton("抽取音乐", null, 26);
+
+            var status = new SpriteText
+            {
+                Font = OsuFont.GetFont(size: 18),
+                Colour = new Color4(225, 225, 235, 255),
+                Text = "点「抽取音乐」，随机播放一首歌。",
+            };
+
+            var skipped = new SpriteText
+            {
+                Font = OsuFont.GetFont(size: 15),
+                Colour = Color4.Gray,
+            };
+
+            var hint = new TextFlowContainer(t => t.Font = OsuFont.GetFont(size: 15))
+            {
+                RelativeSizeAxes = Axes.X,
+                AutoSizeAxes = Axes.Y,
+            };
+            hint.AddText("每次从当前平台（酷狗 / 网易云）的关键词检索、首页刷歌、榜单、歌单广场里等概率挑一个入口，"
+                         + "再在其中随机翻页取样。付费且未购买、或会员专享而账号无权益的曲目会自动跳过，继续抽下一首 —— 所以可能连续跳过好几首。",
+                t => t.Colour = Color4.Gray);
+
+            var resultHost = new FillFlowContainer<Drawable>
+            {
+                RelativeSizeAxes = Axes.X,
+                AutoSizeAxes = Axes.Y,
+                Direction = FillDirection.Vertical,
+                Spacing = new Vector2(0, 8),
+            };
+
+            contentHost.Add(new FillFlowContainer
+            {
+                RelativeSizeAxes = Axes.X,
+                AutoSizeAxes = Axes.Y,
+                Direction = FillDirection.Vertical,
+                Spacing = new Vector2(0, 14),
+                Children = new Drawable[] { drawButton, status, skipped, hint, resultHost },
+            });
+
+            drawButton.Action = () => _ = drawAsync();
+
+            async Task drawAsync()
+            {
+                drawButton.Enabled.Value = false;
+                resultHost.Clear();
+                skipped.Text = string.Empty;
+                status.Text = "正在从曲库随机抽取…";
+
+                try
+                {
+                    MusicPlayer.BlindBoxResult? result = await player.DrawBlindBoxSongAsync(text =>
+                        Scheduler.Add(() =>
+                        {
+                            if (version == contentVersion)
+                                status.Text = text;
+                        }));
+
+                    // 抽取期间用户已经离开本页：结果照常播放（抽取本身已经下发），但不再改这一页的界面。
+                    if (version != contentVersion)
+                        return;
+
+                    if (result is null)
+                    {
+                        status.Text = "连续多批都没找到可播放的曲目，稍后再试一次吧。";
+                        return;
+                    }
+
+                    status.Text = $"抽中了《{result.Song.Name}》，正在播放。";
+
+                    if (result.Skipped > 0)
+                        skipped.Text = $"已跳过 {result.Skipped} 首付费 / 会员专享的曲目";
+
+                    resultHost.Add(new SongRow(player, result.Song)
+                    {
+                        Action = () => _ = player.PlayAtAsync([result.Song], 0),
+                    });
+
+                    AppLog.Ui.Add($"音乐盲盒抽中：《{result.Song.Name}》- {result.Song.Artist}", LogLevel.Important);
+                }
+                catch (Exception e)
+                {
+                    AppLog.Ui.Add($"音乐盲盒抽取失败：{e.Message}", LogLevel.Error, e);
+
+                    if (version == contentVersion)
+                        status.Text = $"抽取失败：{e.Message}";
+                }
+                finally
+                {
+                    if (version == contentVersion)
+                        drawButton.Enabled.Value = true;
                 }
             }
         }

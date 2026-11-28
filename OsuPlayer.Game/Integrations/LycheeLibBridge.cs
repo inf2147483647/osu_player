@@ -77,6 +77,16 @@ namespace OsuPlayer.Game.Integrations
         /// <summary>最近一次发送是否成功过；null = 还没发过。用来把日志压到「连上 / 断开」的转折点。</summary>
         private bool? reachable;
 
+        /// <summary>最近一次真正排进队列的歌词；同一句不再重复发（ClassIsland 那边不会有变化）。</summary>
+        private string? queuedLyric;
+
+        /// <summary>
+        /// 上一次看到的曲目 id。用来区分「切歌」与「同一首歌换了别的字段」——
+        /// 手动改 timing 会以 <c>current with { Timing = … }</c> 重建同一个曲目对象，
+        /// 那不是切歌，歌词不该被清掉。
+        /// </summary>
+        private string? lastSongHash;
+
         private volatile bool disposed;
 
         private Thread? worker;
@@ -85,8 +95,15 @@ namespace OsuPlayer.Game.Integrations
         private void load()
         {
             songMirror.BindTo(player.CurrentSong);
-            songMirror.BindValueChanged(_ =>
+            songMirror.BindValueChanged(e =>
             {
+                string? hash = e.NewValue?.Hash;
+
+                if (string.Equals(hash, lastSongHash, StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                lastSongHash = hash;
+
                 // 切歌瞬间歌词列表还是上一首的，先清空；新歌词到了会再推一次。
                 pushLyric(string.Empty);
             });
@@ -135,6 +152,11 @@ namespace OsuPlayer.Game.Integrations
             if (disposed || !player.ClassIslandLyrics.Value)
                 return;
 
+            // 同一句不重发：歌词列表重填、索引来回跳（同一句被连续命中）都不再打扰 ClassIsland。
+            if (string.Equals(text, queuedLyric, StringComparison.Ordinal))
+                return;
+
+            queuedLyric = text;
             pendingLyric = text;
             pendingSignal.Release();
         }

@@ -83,6 +83,7 @@ namespace OsuPlayer.Game.Screens.Components
                         nav(FontAwesome.Solid.Heart, "我的喜欢", PanelKind.Liked),
                         nav(FontAwesome.Solid.History, "播放历史", PanelKind.History),
                         nav(FontAwesome.Solid.ListUl, "歌单广场", PanelKind.Playlists),
+                        nav(FontAwesome.Solid.QuestionCircle, "音乐盲盒", PanelKind.BlindBox),
                     },
                 },
                 new FillFlowContainer
