@@ -13,6 +13,7 @@ namespace OsuPlayer.Game.Screens.Components
         Playlists,
         BlindBox,
         Queue,
+        Recognition,
         LyricsSearch,
         Account,
         Settings,

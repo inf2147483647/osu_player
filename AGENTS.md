@@ -19,4 +19,7 @@ WARNING!!此过程可能会产生版权数据，请务必在24小时内删除它
 
 C:\Users\Administrator\RiderProjects\osu_player\ui设计稿.png
 为避免产生过多token消费，无需验证，专注实现
-构建完帮我启动
+总是使用 Release 配置构建（dotnet build -c Release），不要用 Debug
+构建完帮我启动（运行 Release 输出）
+已知默认情况下命令执行结束后其开启的进程也会跟着结束
+每次改代码前先读项目根目录的「大肥鱼的小本本.md」，里面是已踩过的坑，别重复踩

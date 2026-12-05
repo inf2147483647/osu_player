@@ -33,6 +33,25 @@ namespace OsuPlayer.Game.KuGou.Signing
         }
 
         /// <summary>
+        /// Android signature for binary bodies (听歌识曲的裸 PCM): MD5(salt + sorted pairs + body bytes + salt)。
+        /// 参考实现 KuGouMusicApi/util/helper.js 里的 Buffer 分支：body 不是字符串，直接按原始字节喂进 MD5。
+        /// </summary>
+        public static string SignatureAndroid(IReadOnlyDictionary<string, object?> parameters, byte[] body, KuGouPlatform platform)
+        {
+            string salt = KuGouConstants.AndroidSalt(platform);
+            byte[] saltBytes = Encoding.UTF8.GetBytes(salt);
+            byte[] pairBytes = Encoding.UTF8.GetBytes(canonicalPairs(parameters));
+
+            using var md5 = MD5.Create();
+            md5.TransformBlock(saltBytes, 0, saltBytes.Length, null, 0);
+            md5.TransformBlock(pairBytes, 0, pairBytes.Length, null, 0);
+            md5.TransformBlock(body, 0, body.Length, null, 0);
+            md5.TransformFinalBlock(saltBytes, 0, saltBytes.Length);
+
+            return Convert.ToHexString(md5.Hash!).ToLowerInvariant();
+        }
+
+        /// <summary>
         /// Web/H5 signature: uppercase MD5(salt + sorted "key=value" pairs + body + salt).
         /// The login endpoints require an UPPERCASE hex digest (verified live).
         /// </summary>

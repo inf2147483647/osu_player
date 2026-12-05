@@ -54,6 +54,12 @@ namespace OsuPlayer.Game.Music.BeatSync
 
         public ChannelAmplitudes CurrentAmplitudes => player.CurrentTrack?.CurrentAmplitudes ?? ChannelAmplitudes.Empty;
 
+        /// <summary>
+        /// 当前曲目的整曲波形包络（timing 编辑器的顶部频谱条 / 逐拍波形）。
+        /// 与音频下载并行生成，切歌即清空；谱面自带 timing 的曲目也会为波形单独下载一次音频。
+        /// </summary>
+        public readonly Bindable<WaveformPeaks?> Waveform = new();
+
         // Analysis status for debug UI.
         public BindableDouble EstimatedBpm { get; } = new BindableDouble(0) { MinValue = 0 };
         public BindableDouble Confidence { get; } = new BindableDouble(0) { MinValue = 0 };
@@ -66,6 +72,9 @@ namespace OsuPlayer.Game.Music.BeatSync
         private int lastTimingRevision;
         private int serial;
         private BpmDetectionMode lastBpmMode;
+
+        /// <summary><see cref="Waveform"/> 属于哪首曲目（hash），用于避免模式切换时无谓地重新生成。</summary>
+        private string? waveformOwnerHash;
 
         private static readonly HttpClient http = createHttpClient();
 
@@ -125,19 +134,31 @@ namespace OsuPlayer.Game.Music.BeatSync
             // 在更新线程上取一次模式：分析跑在线程池线程，Bindable 不是线程安全的。
             BpmDetectionMode mode = player.BpmMode.Value;
 
+            string? url = player.CurrentStreamUrl;
+
             // 换歌立刻丢掉上一首的时间轴：分析要几秒，这期间若沿用旧值，timing 编辑分屏
             // 会把上一首的 BPM / 首拍 / kiai 当作当前曲目的数据显示甚至写回（"继承上一首"）。
             setTiming(null);
 
+            // 波形同理：只有真的换了歌才清空，切换检测模式 / 删除手动 timing 重跑时保留，
+            // 免得频谱条闪一下再重新下载一遍音频。
+            if (player.CurrentSong.Value?.Hash != waveformOwnerHash)
+            {
+                waveformOwnerHash = null;
+                Waveform.Value = null;
+            }
+
             // 谱面自带时间轴优先：作者写进 .osu 的 BPM / 首拍 / kiai 比音频分析精确得多，
-            // 特效可以做到与谱面完全对齐。
+            // 特效可以做到与谱面完全对齐。此时仍然需要波形，单独下载一次音频（不跑分析）。
             if (player.CurrentSong.Value?.Timing is { Lines.Count: > 0 } timing)
             {
                 publishMapTiming(timing);
+
+                if (Waveform.Value is null && !string.IsNullOrEmpty(url))
+                    loadWaveformAsync(url, mySerial);
+
                 return;
             }
-
-            string? url = player.CurrentStreamUrl;
 
             // While the real analysis runs, pulse effects at a neutral 120 BPM.
             var preliminary = new ControlPointInfo();
@@ -193,6 +214,9 @@ namespace OsuPlayer.Game.Music.BeatSync
                     AppLog.Beat.Add($"下载完成但已切歌，放弃分析（serial={mySerial}）");
                     return;
                 }
+
+                // 音频已经在手上，顺手把波形包络也做出来（一次线性解码）。
+                publishWaveform(mySerial, audio);
 
                 try
                 {
@@ -421,6 +445,53 @@ namespace OsuPlayer.Game.Music.BeatSync
             }
 
             AppLog.Beat.Add($"timing 数据（{source}）：" + string.Join("；", parts));
+        }
+
+        /// <summary>
+        /// 波形包络生成（线程池线程；结果通过 <see cref="Schedule"/> 回到更新线程，并用 serial 校验是否已切歌）。
+        /// </summary>
+        private void publishWaveform(int mySerial, byte[] audio)
+        {
+            WaveformPeaks? peaks;
+
+            try
+            {
+                peaks = BeatAnalyser.BuildWaveformPeaks(audio);
+            }
+            catch (Exception e)
+            {
+                AppLog.Beat.Add($"波形生成失败：{e.GetType().Name}", LogLevel.Error, e);
+                return;
+            }
+
+            if (peaks is null)
+                return;
+
+            Schedule(() =>
+            {
+                if (mySerial != serial)
+                    return;
+
+                Waveform.Value = peaks;
+                waveformOwnerHash = player.CurrentSong.Value?.Hash;
+            });
+        }
+
+        /// <summary>只取波形、不跑节拍分析（谱面自带 timing 的曲目走这里）。</summary>
+        private void loadWaveformAsync(string url, int mySerial)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    byte[] audio = await downloadAudioAsync(url).ConfigureAwait(false);
+                    publishWaveform(mySerial, audio);
+                }
+                catch (Exception e)
+                {
+                    AppLog.Beat.Add($"波形音频获取失败：{AppLog.SafeUrl(url)}，{e.GetType().Name}", LogLevel.Error, e);
+                }
+            });
         }
 
         /// <summary>

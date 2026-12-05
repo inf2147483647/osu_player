@@ -26,6 +26,7 @@ using OsuPlayer.Game.Logging;
 using OsuPlayer.Game.Music;
 using OsuPlayer.Game.Music.BeatSync;
 using OsuPlayer.Game.Screens.Components;
+using OsuPlayer.Game.Screens.Components.Timing;
 
 namespace OsuPlayer.Game.Screens
 {
@@ -56,6 +57,7 @@ namespace OsuPlayer.Game.Screens
         private SpriteText statusText = null!;
         private SidePanel sidePanel = null!;
         private TimingEditorPanel timingEditor = null!;
+        private TimingTimeline timingTimeline = null!;
 
         /// <summary>
         /// 抽屉打开且未固定时铺在内容之上的透明点击层：点它（= 抽屉外）就收起抽屉。
@@ -72,6 +74,13 @@ namespace OsuPlayer.Game.Screens
 
         /// <summary>主播放器圆饼：歌词驱动的旋转只作用于饼内封面。</summary>
         private NowPlayingDisc disc = null!;
+
+        /// <summary>
+        /// 界面层容器：承载除圆饼 / 歌词扇形以外的全部 UI。缩放时自身逻辑尺寸取画布 1/scale、
+        /// 再整体放大 scale 倍，等效于把设计画布缩窄：顶栏仍贴顶、底栏仍贴底、居中内容仍居中，
+        /// 而圆饼留在容器外，尺寸与位置都不受影响（设置页「界面 → 界面缩放」）。
+        /// </summary>
+        private Container uiScaleHost = null!;
 
         private CoverImageBackground background = null!;
 
@@ -130,91 +139,112 @@ namespace OsuPlayer.Game.Screens
                 // Radial lyrics fan.
                 radialLyrics = new RadialLyrics(),
 
-                // Title / artist block: 水平居中于窗口（设计稿里圆饼偏左，文字块是居中的）。
-                // Wrapped in copy targets so a right-click or a touch long-press offers
-                // 「复制歌名」/「复制歌手」.
-                new CopyContextTarget
-                {
-                    Anchor = Anchor.TopCentre,
-                    Origin = Anchor.TopCentre,
-                    Position = new Vector2(0, UiLayout.TitleY),
-                    AutoSizeAxes = Axes.Both,
-                    ItemText = "复制歌名",
-                    ContentProvider = () => player.CurrentSong.Value?.Name,
-                    Child = titleText = new SpriteText
-                    {
-                        Font = OsuFont.GetFont(size: 40, weight: FontWeight.Bold),
-                        Colour = Color4.White,
-                        Text = "歌曲名",
-                    },
-                },
-                new CopyContextTarget
-                {
-                    Anchor = Anchor.TopCentre,
-                    Origin = Anchor.TopCentre,
-                    Position = new Vector2(0, UiLayout.ArtistY),
-                    AutoSizeAxes = Axes.Both,
-                    ItemText = "复制歌手",
-                    ContentProvider = () => player.CurrentSong.Value?.Artist,
-                    Child = artistText = new SpriteText
-                    {
-                        Font = OsuFont.GetFont(size: 24),
-                        Colour = new Color4(175, 175, 190, 255),
-                        Text = "歌曲作者",
-                    },
-                },
-                // 状态行（BPM / 首拍 / kiai）同时是 timing 编辑弹窗的入口。
-                new OsuClickableContainer
-                {
-                    Anchor = Anchor.TopCentre,
-                    Origin = Anchor.TopCentre,
-                    Position = new Vector2(0, UiLayout.ArtistY + 38),
-                    AutoSizeAxes = Axes.Both,
-                    Action = openTimingEditor,
-                    Child = statusText = new SpriteText
-                    {
-                        Font = OsuFont.GetFont(size: 14),
-                        Colour = new Color4(110, 110, 128, 255),
-                        Text = string.Empty,
-                    },
-                },
-
-                // Bottom transport area.
-                new BottomBar { OnNavigate = showPanel },
-
-                // 点击抽屉外的部分 → 收起未固定的抽屉。
-                // 用 Alpha 开关：Alpha 为 0 时 IsPresent=false，完全不参与命中测试，
-                // 不会挡住 BPM 状态、圆饼等内容；需要时用一个不可见的极小 Alpha 激活。
-                outsideClickCatcher = new OsuClickableContainer
-                {
-                    RelativeSizeAxes = Axes.Both,
-                    Alpha = 0,
-                    Action = closeUnpinnedDrawers,
-                },
-
-                // Bars above the content, slide-in panel above everything, right-docked timing split view on top.
-                new TopBar { OnNavigate = showPanel },
-                sidePanel = new SidePanel(),
-                timingEditor = new TimingEditorPanel(),
-                // 播放选项浮层在复制菜单之下：两者关闭时都不参与输入，打开时后者最上层。
-                playbackOptions,
-                copyMenu,
-
-                // 左上角：早期开发提示。放在最后一个，绘制层级最高，不会被顶栏/抽屉盖住；
-                // 纵向落在顶栏下方，避免遮住左侧的导航图标。
-                new SpriteText
+                // 界面层：顶栏 / 标题 / 底栏 / 侧栏等全部界面元素，整体随设置页「界面缩放」放大缩小。
+                // 圆饼与贴着它的歌词扇形在容器之外，尺寸与位置始终是设计稿原样。
+                uiScaleHost = new Container
                 {
                     Anchor = Anchor.TopLeft,
                     Origin = Anchor.TopLeft,
-                    Position = new Vector2(16, UiLayout.TopBarHeight + 8),
-                    Font = OsuFont.GetFont(size: 12),
-                    Colour = Color4.White,
-                    Text = "早期开发中，不代表最终品质",
+                    RelativeSizeAxes = Axes.Both,
+                    Children = new Drawable[]
+                    {
+                        // Title / artist block: 水平居中于窗口（设计稿里圆饼偏左，文字块是居中的）。
+                        // Wrapped in copy targets so a right-click or a touch long-press offers
+                        // 「复制歌名」/「复制歌手」.
+                        new CopyContextTarget
+                        {
+                            Anchor = Anchor.TopCentre,
+                            Origin = Anchor.TopCentre,
+                            Position = new Vector2(0, UiLayout.TitleY),
+                            AutoSizeAxes = Axes.Both,
+                            ItemText = "复制歌名",
+                            ContentProvider = () => player.CurrentSong.Value?.Name,
+                            Child = titleText = new SpriteText
+                            {
+                                Font = OsuFont.GetFont(size: 40, weight: FontWeight.Bold),
+                                Colour = Color4.White,
+                                Text = "歌曲名",
+                            },
+                        },
+                        new CopyContextTarget
+                        {
+                            Anchor = Anchor.TopCentre,
+                            Origin = Anchor.TopCentre,
+                            Position = new Vector2(0, UiLayout.ArtistY),
+                            AutoSizeAxes = Axes.Both,
+                            ItemText = "复制歌手",
+                            ContentProvider = () => player.CurrentSong.Value?.Artist,
+                            Child = artistText = new SpriteText
+                            {
+                                Font = OsuFont.GetFont(size: 24),
+                                Colour = new Color4(175, 175, 190, 255),
+                                Text = "歌曲作者",
+                            },
+                        },
+                        // 状态行（BPM / 首拍 / kiai）同时是 timing 编辑弹窗的入口。
+                        new OsuClickableContainer
+                        {
+                            Anchor = Anchor.TopCentre,
+                            Origin = Anchor.TopCentre,
+                            Position = new Vector2(0, UiLayout.ArtistY + 38),
+                            AutoSizeAxes = Axes.Both,
+                            Action = openTimingEditor,
+                            Child = statusText = new SpriteText
+                            {
+                                Font = OsuFont.GetFont(size: 14),
+                                Colour = new Color4(110, 110, 128, 255),
+                                Text = string.Empty,
+                            },
+                        },
+
+                        // Bottom transport area.
+                        new BottomBar { OnNavigate = showPanel },
+
+                        // 点击抽屉外的部分 → 收起未固定的抽屉。
+                        // 用 Alpha 开关：Alpha 为 0 时 IsPresent=false，完全不参与命中测试，
+                        // 不会挡住 BPM 状态、圆饼等内容；需要时用一个不可见的极小 Alpha 激活。
+                        outsideClickCatcher = new OsuClickableContainer
+                        {
+                            RelativeSizeAxes = Axes.Both,
+                            Alpha = 0,
+                            Action = closeUnpinnedDrawers,
+                        },
+
+                        // timing 编辑打开时，顶栏正下方展开的全宽频谱条（官方编辑器 timeline 的位置）。
+                        // 放在点击层之上，所以点它不会被当成「点击抽屉外」而收起面板。
+                        timingTimeline = new TimingTimeline
+                        {
+                            Y = UiLayout.TopBarHeight,
+                        },
+
+                        // Bars above the content, slide-in panel above everything, right-docked timing split view on top.
+                        new TopBar { OnNavigate = showPanel },
+                        sidePanel = new SidePanel(),
+                        timingEditor = new TimingEditorPanel(),
+                        // 播放选项浮层在复制菜单之下：两者关闭时都不参与输入，打开时后者最上层。
+                        playbackOptions,
+                        copyMenu,
+
+                        // 左上角：早期开发提示。放在最后一个，绘制层级最高，不会被顶栏/抽屉盖住；
+                        // 纵向落在顶栏下方，避免遮住左侧的导航图标。
+                        new SpriteText
+                        {
+                            Anchor = Anchor.TopLeft,
+                            Origin = Anchor.TopLeft,
+                            Position = new Vector2(16, UiLayout.TopBarHeight + 8),
+                            Font = OsuFont.GetFont(size: 12),
+                            Colour = Color4.White,
+                            Text = "早期开发中，不代表最终品质",
+                        },
+                    },
                 },
             };
 
             // 把特效动画接给桌面全屏特效子进程（本身无视觉，挂进树只为跟随屏幕生命周期）。
             overlayBridge.Attach(sideFlashes, kiaiFountains);
+
+            // 频谱条与 timing 分屏联动：同一个开关、同一份时间轴。
+            timingEditor.Timeline = timingTimeline;
 
             // 歌词扇形滚过多少度，饼内封面就跟着转多少度（同一时长与缓动，所以两者同步）。
             // 只在「跟随歌词」模式下生效；「匀速」模式由 NowPlayingDisc 自己转，两者不叠加。
@@ -236,6 +266,7 @@ namespace OsuPlayer.Game.Screens
 
             player.CurrentSong.BindValueChanged(onSongChanged, true);
             ((MusicBeatSyncProvider)beatSync).AnalysisStatus.BindValueChanged(onStatusChanged, true);
+            player.UiScale.BindValueChanged(e => applyUiScale(e.NewValue), true);
 
             // 「星星喷泉」直接复用 osu! 的同名设置（默认开启）。Alpha = 0 时 KiaiFountains
             // 不再参与更新，也就不会产生喷泉；同一份设置对外部全屏特效子进程同样生效。
@@ -243,9 +274,37 @@ namespace OsuPlayer.Game.Screens
                   .BindValueChanged(e => kiaiFountains.Alpha = e.NewValue ? 1 : 0, true);
         }
 
+        /// <summary>
+        /// 应用界面缩放（1 = 设计稿原尺寸）。与 osu! 的 <c>ScalingContainer</c> 同一套做法：
+        /// 只把目标倍数交给 <c>TransformTo</c> 做过渡（500ms / OutQuart），
+        /// 每帧再按当前插值把容器逻辑尺寸设为画布的 1/scale、并放大 scale 倍，
+        /// 屏幕上的布局依旧铺满窗口，但字号、栏高、边距等全部等比平滑缩放。
+        /// 圆饼（<see cref="discHolder"/>）与歌词扇形不在容器内，保持原尺寸。
+        /// </summary>
+        private void applyUiScale(float scale)
+        {
+            this.TransformTo(nameof(CurrentUiScale), scale, ui_scale_transition_duration, Easing.OutQuart);
+        }
+
+        /// <summary>界面缩放过渡时长，与 osu! 的 <c>ScalingContainer.TRANSITION_DURATION</c> 一致。</summary>
+        private const double ui_scale_transition_duration = 500;
+
+        /// <summary>界面层当前（可能仍在过渡中的）缩放倍数，由 <see cref="applyUiScale"/> 逐帧推进。</summary>
+        private float CurrentUiScale { get; set; } = 1;
+
+        private void updateUiScaleTransform()
+        {
+            float scale = Math.Max(0.1f, CurrentUiScale);
+
+            uiScaleHost.Scale = new Vector2(scale);
+            uiScaleHost.Size = new Vector2(1 / scale);
+        }
+
         protected override void Update()
         {
             base.Update();
+
+            updateUiScaleTransform();
 
             // 只有「抽屉开着且没固定」时才接管点击；固定的抽屉旁边内容照常可交互。
             bool shouldCatch = (sidePanel.IsOpen && !sidePanel.Pinned)

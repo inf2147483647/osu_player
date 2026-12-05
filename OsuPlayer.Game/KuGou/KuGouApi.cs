@@ -46,6 +46,32 @@ namespace OsuPlayer.Game.KuGou
                 Query: query), ct);
         }
 
+        // -------- 听歌识曲 --------
+        // gateway /fingerprint.service/v1/music_trackid_mulit（KuGouMusicApi/module/audio_match.js）：
+        // body 是裸 PCM（8kHz 单声道 16bit），响应 data 里每条带 songname / singername / hash / dist（越小越像）。
+        public Task<JObject> RecogniseAsync(byte[] pcm, CancellationToken ct = default)
+        {
+            var query = new Dictionary<string, object?>
+            {
+                ["fpid"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                ["area_code"] = 1,
+                ["include_unpublish"] = 1,
+                ["useid"] = session.UserId,
+                ["multi_result"] = 1,
+            };
+
+            return client.SendAsync(new KuGouApiRequest(
+                HttpMethod.Post,
+                "/fingerprint.service/v1/music_trackid_mulit",
+                Query: query,
+                RawBody: pcm,
+                ContentType: "application/octet-stream",
+                Sign: KuGouSignKind.Android,
+                InjectDefaults: true,
+                MillisecondTime: true,
+                Headers: new Dictionary<string, string> { ["User-Agent"] = KuGouConstants.recognition_user_agent }), ct);
+        }
+
         // -------- 音乐播放 --------
         // gateway /v5/url via x-router tracker.kugou.com.
         // Success: { status:1, url:[...], fileSize, bitRate, extName }.

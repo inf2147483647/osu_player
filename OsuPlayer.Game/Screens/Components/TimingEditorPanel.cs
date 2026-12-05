@@ -40,8 +40,9 @@ namespace OsuPlayer.Game.Screens.Components
     /// </summary>
     public partial class TimingEditorPanel : VisibilityContainer
     {
-        /// <summary>停靠宽度；MainScreen 用它来决定主内容的布局。</summary>
-        public const float DockWidth = 440;
+        /// <summary>停靠宽度；MainScreen 用它来决定主内容的布局。与 osu! 编辑器的设置栏（TimingScreen 里
+        /// 350px 的那一列）一致。</summary>
+        public const float DockWidth = 350;
 
         private const float header_bar_height = 44;
         private const float section_header_height = 50;
@@ -83,6 +84,9 @@ namespace OsuPlayer.Game.Screens.Components
         private readonly FormCheckBox kiaiCheck;
         private readonly MetronomeDisplay metronome;
 
+        /// <summary>节拍器右侧的逐拍波形（官方 WaveformComparisonDisplay）。</summary>
+        private readonly WaveformComparisonDisplay waveformComparison = new();
+
         private readonly SpriteText subtitle;
         private readonly Container headerBar;
 
@@ -108,6 +112,12 @@ namespace OsuPlayer.Game.Screens.Components
 
         /// <summary>右上角大头针：点亮后点击面板外的部分不会关闭面板。</summary>
         public bool Pinned => pinButton.Pinned;
+
+        /// <summary>
+        /// 顶部的全宽频谱条（官方编辑器 timeline 的位置）。由 MainScreen 注入：打开面板时一起显示，
+        /// 编辑结果也同步给它，并且它占用的高度会把本面板整体下移。
+        /// </summary>
+        public TimingTimeline? Timeline { get; set; }
 
         public TimingEditorPanel()
         {
@@ -289,8 +299,9 @@ namespace OsuPlayer.Game.Screens.Components
 
             metronome = new MetronomeDisplay
             {
-                Anchor = Anchor.Centre,
-                Origin = Anchor.Centre,
+                // 官方 TapTimingControl 里的位置：AutoSize 列内靠左居中。
+                Anchor = Anchor.CentreLeft,
+                Origin = Anchor.CentreLeft,
             };
 
             InternalChildren = new Drawable[]
@@ -480,7 +491,27 @@ namespace OsuPlayer.Game.Screens.Components
             };
 
             // 节拍器放在 Timing 卡片的内容里（osu! 里它就在 TapTimingControl 的第一行，自带尺寸）。
-            timingCard.Flow.Add(metronome);
+            // 官方结构：一行 200 高、内边距 10 的 Grid，第一列 AutoSize 放节拍器，第二列是逐拍波形。
+            timingCard.Flow.Add(new GridContainer
+            {
+                RelativeSizeAxes = Axes.X,
+                Height = 200,
+                Padding = new MarginPadding(10),
+                ColumnDimensions = new[]
+                {
+                    new Dimension(GridSizeMode.AutoSize),
+                    new Dimension(),
+                },
+                RowDimensions = new[] { new Dimension(GridSizeMode.Absolute, 200 - 20) },
+                Content = new[]
+                {
+                    new Drawable[]
+                    {
+                        metronome,
+                        waveformComparison,
+                    },
+                },
+            });
 
             // osu! 的 MetronomeDisplay 自带 click 样本，但默认静音（EnableClicking=false）。
             // 这里跟随分屏可见性开声：隐藏时它仍在更新，若不关掉会在面板外一直听到节拍声。
@@ -560,12 +591,18 @@ namespace OsuPlayer.Game.Screens.Components
             rebuildRows();
             rebindFields();
 
+            // 顶部频谱条与右栏同时展开（官方编辑器里它就是窗口顶部那条时间轴）。
+            Timeline?.Show();
+
             this.Show();
         }
 
         protected override void Update()
         {
             base.Update();
+
+            // 顶部频谱条（官方 timeline 的位置）展开时，整块面板下移它的高度，避免重叠。
+            Y = UiLayout.TopBarHeight + (Timeline is { IsOpen: true } ? TimingTimeline.HEIGHT : 0);
 
             // 画布高度会随窗口比例变化（设计稿 16:9 只是基准）：面板与内部滚动视口都要跟着铺满。
             if (Parent is not null)
@@ -591,6 +628,8 @@ namespace OsuPlayer.Game.Screens.Components
         {
             this.FadeOut(160, Easing.OutQuint);
             this.MoveToX(DockWidth, 220, Easing.OutQuint);
+
+            Timeline?.Hide();
         }
 
         /// <summary>Hidden panels must be completely transparent to input.</summary>
@@ -626,6 +665,8 @@ namespace OsuPlayer.Game.Screens.Components
             }
 
             updateRowSelection();
+            Timeline?.SetLines(lines);
+            waveformComparison.SetGroup(lines, selectedIndex);
         }
 
         private void updateRowSelection()
@@ -674,6 +715,9 @@ namespace OsuPlayer.Game.Screens.Components
             timingCardCheckbox!.Current.Disabled = false;
             timingCardCheckbox.Current.Value = line.Uninherited;
             timingCardCheckbox.Current.Disabled = selectedIndex == 0;
+
+            // 逐拍波形的参考拍长 / 区间跟随当前选中的控制点。
+            waveformComparison.SetGroup(lines, selectedIndex);
 
             rebinding = false;
         }
@@ -1068,9 +1112,9 @@ namespace OsuPlayer.Game.Screens.Components
                         Alpha = 0,
                     },
                     makeText(8, formatTime(line.TimeMs), Color4.White),
-                    makeText(170, line.Uninherited ? BeatmapTiming.BpmOf(line).ToString("0.##") : "—", Color4.White),
-                    makeText(280, line.Uninherited ? "变速" : "效果", Color4.Gray),
-                    makeText(360, line.Kiai ? "KIAI" : string.Empty, kiai_colour),
+                    makeText(100, line.Uninherited ? BeatmapTiming.BpmOf(line).ToString("0.##") : "—", Color4.White),
+                    makeText(165, line.Uninherited ? "变速" : "效果", Color4.Gray),
+                    makeText(240, line.Kiai ? "KIAI" : string.Empty, kiai_colour),
                 };
             }
 

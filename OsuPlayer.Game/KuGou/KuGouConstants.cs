@@ -124,6 +124,12 @@ namespace OsuPlayer.Game.KuGou
 
         public const string user_agent = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi";
 
+        /// <summary>
+        /// 听歌识曲（指纹）接口的 UA。KuGouMusicApi/module/audio_match.js 给这个接口单独写死了
+        /// <c>KuGou/11490 (Android)</c>，跟其他网关请求的 UA 不一样，改了会被判非法请求。
+        /// </summary>
+        public const string recognition_user_agent = "KuGou/11490 (Android)";
+
         // -------- 登录（验证码 / 密码 / 开放平台 / token） --------
         // 全部对齐 EchoMusic/server/module/login*.js：这几个接口都是
         // 「查询串带默认参数 + signature，请求体是业务字段的 JSON」的 POST。

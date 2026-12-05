@@ -35,6 +35,10 @@ namespace OsuPlayer.Game.Music
             ".mp3", ".flac", ".wav", ".ogg", ".m4a", ".aac", ".wma", ".opus",
         ];
 
+        /// <summary>是否是支持的音频文件（自动扫描音乐文件夹时用来筛文件）。</summary>
+        public static bool IsSupportedAudioFile(string path)
+            => audio_extensions.Contains(Path.GetExtension(path).ToLowerInvariant());
+
         private static readonly char[] invalid_name_chars = Path.GetInvalidFileNameChars();
 
         // osu! LegacyBeatmapDecoder：v4 及更早的谱面存在 24ms 的客户端级偏移；
@@ -85,7 +89,7 @@ namespace OsuPlayer.Game.Music
 
                 if (audio_extensions.Contains(extension))
                 {
-                    SongInfo song = songFromAudio(path, Path.GetFileNameWithoutExtension(path), string.Empty, Path.GetFileNameWithoutExtension(path));
+                    SongInfo song = songFromAudio(path);
 
                     if (song.LocalPath is null)
                         return [];
@@ -202,8 +206,14 @@ namespace OsuPlayer.Game.Music
             return results;
         }
 
-        /// <summary>Builds a local track from an audio file; returns a null <see cref="SongInfo.LocalPath"/> when unsupported.</summary>
-        private SongInfo songFromAudio(string path, string title, string artist, string album)
+        /// <summary>
+        /// Builds a local track from an audio file; returns a null <see cref="SongInfo.LocalPath"/> when unsupported.
+        ///
+        /// 音频文件的元数据（ID3 等标签）这里不解析，所以歌名就是不带扩展名的原始文件名、歌手留空。
+        /// 早先按「A - B」猜歌手/歌名的做法看起来聪明，但实际文件名里顺序并不固定（常见「歌名 - 歌手」），
+        /// 猜反了会把歌手显示成歌名 —— 原样显示文件名比猜错更好。
+        /// </summary>
+        private SongInfo songFromAudio(string path)
         {
             long duration = probeDurationMs(path);
 
@@ -213,19 +223,9 @@ namespace OsuPlayer.Game.Music
                 return new SongInfo(string.Empty, string.Empty, string.Empty, string.Empty, 0);
             }
 
-            // 文件名常见的「歌手 - 歌名」形式：拆开比整串塞进歌名更有用。
-            if (artist.Length == 0)
-            {
-                int separator = title.IndexOf(" - ", StringComparison.Ordinal);
+            string name = Path.GetFileNameWithoutExtension(path);
 
-                if (separator > 0)
-                {
-                    artist = title[..separator].Trim();
-                    title = title[(separator + 3)..].Trim();
-                }
-            }
-
-            return new SongInfo(idFor(path), title, artist, album, duration, CoverUrl: null, LocalPath: path);
+            return new SongInfo(idFor(path), name, string.Empty, name, duration, CoverUrl: null, LocalPath: path);
         }
 
         private string? extract(ZipArchiveEntry entry, string targetName)

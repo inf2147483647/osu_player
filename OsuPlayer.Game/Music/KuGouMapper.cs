@@ -1,4 +1,5 @@
 using Newtonsoft.Json.Linq;
+using System.Globalization;
 using OsuPlayer.Game.KuGou;
 
 namespace OsuPlayer.Game.Music
@@ -38,8 +39,58 @@ namespace OsuPlayer.Game.Music
                 .ToList() ?? [];
         }
 
-        public static IReadOnlyList<SongInfo> HomeRecommend(JObject json)
+        /// <summary>
+        /// 听歌识曲（fingerprint.service/v1/music_trackid_mulit）结果。
+        /// 每条形如 { songname, singername, hash / hash_128, album_audio_id, timelength, dist,
+        /// album:[{albumname, album_id}], authors:[{author_name}] }；<c>dist</c> 是距离（越小越像），
+        /// 因此按它升序排，第一条就是最像的那首。
+        /// </summary>
+        public static IReadOnlyList<SongInfo> RecognitionResults(JObject json)
         {
+            var list = json["data"] as JArray;
+
+            if (list is null)
+                return [];
+
+            return list
+                .OrderBy(distance)
+                .Select(s =>
+                {
+                    var album = (s["album"] as JArray)?.FirstOrDefault();
+                    var author = (s["authors"] as JArray)?.FirstOrDefault();
+
+                    string artist = str(s, "singername");
+
+                    if (string.IsNullOrEmpty(artist))
+                        artist = str(author, "author_name");
+
+                    long durationMs = num(s, "timelength");
+
+                    if (durationMs <= 0)
+                        durationMs = pickMs(s, "timelength_128", "duration", "timelength_320");
+
+                    return new SongInfo(
+                        firstNonEmpty(str(s, "hash"), str(s, "hash_128"), str(s, "hash_320"), str(s, "hash_flac")),
+                        str(s, "songname"),
+                        artist,
+                        firstNonEmpty(str(album, "albumname"), str(s, "album_name")),
+                        durationMs,
+                        num(s, "album_audio_id"),
+                        cover(s, "union_cover") ?? cover(album, "sizable_cover") ?? cover(s, "cover"));
+                })
+                .Where(x => !string.IsNullOrEmpty(x.Hash) && !string.IsNullOrEmpty(x.Name))
+                .ToList();
+        }
+
+        private static double distance(JToken token)
+            => double.TryParse(token["dist"]?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double dist)
+                ? dist
+                : double.MaxValue;
+
+        private static string firstNonEmpty(params string[] values)
+            => values.FirstOrDefault(value => !string.IsNullOrEmpty(value)) ?? string.Empty;
+
+        public static IReadOnlyList<SongInfo> HomeRecommend(JObject json)        {
             var items = (JArray?)json["data"]?["items"];
             return items?
                 .Select(i => i["song_info"])

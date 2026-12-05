@@ -30,6 +30,7 @@ using OsuPlayer.Game.Graphics;
 using OsuPlayer.Game.Logging;
 using OsuPlayer.Game.Music;
 using OsuPlayer.Game.Music.BeatSync.Onnx;
+using OsuPlayer.Game.Music.Recognition;
 using OsuPlayer.Game.Net;
 
 namespace OsuPlayer.Game.Screens.Components
@@ -87,6 +88,9 @@ namespace OsuPlayer.Game.Screens.Components
         private bool selectionMode;
         private readonly HashSet<string> selectedKeys = new(StringComparer.OrdinalIgnoreCase);
         private UiTextButton? deleteSelectedButton;
+
+        /// <summary>多选工具栏的「全选 / 取消全选」按钮，选中状态变化时同步文案。</summary>
+        private UiTextButton? selectAllButton;
 
         private static readonly Color4 danger_colour = new(236, 74, 74, 255);
 
@@ -336,6 +340,7 @@ namespace OsuPlayer.Game.Screens.Components
             PanelKind.Playlists => "歌单广场",
             PanelKind.BlindBox => "音乐盲盒",
             PanelKind.Queue => "播放队列",
+            PanelKind.Recognition => "听歌识曲",
             PanelKind.LyricsSearch => "在线歌词",
             PanelKind.Account => "账号",
             PanelKind.Settings => "设置",
@@ -351,6 +356,7 @@ namespace OsuPlayer.Game.Screens.Components
             selectionMode = false;
             selectedKeys.Clear();
             deleteSelectedButton = null;
+            selectAllButton = null;
             // 离开通知/评论面板时不再需要它们的刷新回调，避免面板换了还在重建旧内容。
             detachNotificationRefresh();
             detachCommentsRefresh();
@@ -397,6 +403,10 @@ namespace OsuPlayer.Game.Screens.Components
 
                 case PanelKind.BlindBox:
                     buildBlindBox();
+                    break;
+
+                case PanelKind.Recognition:
+                    buildRecognition();
                     break;
 
                 case PanelKind.Queue:
@@ -669,6 +679,167 @@ namespace OsuPlayer.Game.Screens.Components
             }
         }
 
+        // -------- 听歌识曲 --------
+
+        /// <summary>
+        /// 听歌识曲页：麦克风 / 上传音频（自动截取前 10 秒）/ 录制电脑正在播放的声音（WASAPI 回环）。
+        /// 三种取样都由 <see cref="AudioCapture"/> 统一转成 8kHz 单声道 16bit PCM，
+        /// 再交给酷狗指纹接口比对；结果按相似度排序，点一下直接播放。
+        /// </summary>
+        private void buildRecognition()
+        {
+            int version = contentVersion;
+            bool busy = false;
+
+            contentHost.Clear();
+
+            var micButton = new UiTextButton("麦克风", null, 16);
+            var fileButton = new UiTextButton("上传音频", null, 16);
+            var systemButton = new UiTextButton("电脑声音", null, 16);
+
+            var status = new SpriteText
+            {
+                Font = OsuFont.GetFont(size: 18),
+                Colour = new Color4(225, 225, 235, 255),
+                Text = "选一种方式取样，10 秒内就能认出这首歌。",
+            };
+
+            var hint = new TextFlowContainer(t => t.Font = OsuFont.GetFont(size: 15))
+            {
+                RelativeSizeAxes = Axes.X,
+                AutoSizeAxes = Axes.Y,
+            };
+            hint.AddText("「麦克风」录外放 / 现场的声音，「电脑声音」直接抓系统回放（不需要开立体声混音），"
+                         + "「上传音频」取文件开头 10 秒。三种方式都截成 10 秒、8kHz 单声道后再比对。", t => t.Colour = Color4.Gray);
+
+            var resultHost = new FillFlowContainer<Drawable>
+            {
+                RelativeSizeAxes = Axes.X,
+                AutoSizeAxes = Axes.Y,
+                Direction = FillDirection.Vertical,
+                Spacing = new Vector2(0, 8),
+            };
+
+            contentHost.Add(new FillFlowContainer
+            {
+                RelativeSizeAxes = Axes.X,
+                AutoSizeAxes = Axes.Y,
+                Direction = FillDirection.Vertical,
+                Spacing = new Vector2(0, 12),
+                Children = new Drawable[]
+                {
+                    new FillFlowContainer
+                    {
+                        AutoSizeAxes = Axes.Both,
+                        Direction = FillDirection.Horizontal,
+                        Spacing = new Vector2(10, 0),
+                        Children = new Drawable[] { micButton, fileButton, systemButton },
+                    },
+                    status,
+                    hint,
+                    resultHost,
+                },
+            });
+
+            micButton.Action = () => _ = runAsync("正在用麦克风录音（10 秒）…",
+                () => AudioCapture.RecordMicrophoneAsync(AudioCapture.RecognitionDuration));
+
+            systemButton.Action = () => _ = runAsync("正在采集电脑正在播放的声音（10 秒）…",
+                () => AudioCapture.RecordSystemAudioAsync(AudioCapture.RecognitionDuration));
+
+            fileButton.Action = () => _ = pickAsync();
+
+            async Task pickAsync()
+            {
+                if (busy)
+                    return;
+
+                string[] paths;
+
+                try
+                {
+                    // 原生对话框会阻塞到用户选完，必须挪到后台线程。
+                    paths = await Task.Run(() => FilePicker.PickMediaFiles("选择要识别的音频"));
+                }
+                catch (Exception e)
+                {
+                    AppLog.Ui.Add($"打开文件对话框失败：{e.Message}", LogLevel.Error, e);
+                    return;
+                }
+
+                if (paths.Length == 0)
+                    return;
+
+                await runAsync($"正在读取《{Path.GetFileName(paths[0])}》的前 10 秒…",
+                    () => Task.FromResult(AudioCapture.ReadFileHead(paths[0], AudioCapture.RecognitionDuration)));
+            }
+
+            async Task runAsync(string progress, Func<Task<byte[]>> capture)
+            {
+                if (busy)
+                    return;
+
+                busy = true;
+                setEnabled(false);
+                resultHost.Clear();
+                status.Text = progress;
+
+                try
+                {
+                    byte[] pcm = await capture();
+
+                    if (version != contentVersion)
+                        return;
+
+                    status.Text = $"取样完成（{pcm.Length / 16000.0:0.#} 秒），正在识别…";
+
+                    IReadOnlyList<SongInfo> matches = await player.RecogniseAsync(pcm);
+
+                    if (version != contentVersion)
+                        return;
+
+                    if (matches.Count == 0)
+                    {
+                        status.Text = "没认出来。换个安静点的环境，或者把音量调大一点再试。";
+                        return;
+                    }
+
+                    status.Text = $"认出 {matches.Count} 首，最像的是《{matches[0].Name}》。点结果直接播放。";
+
+                    for (int i = 0; i < matches.Count; i++)
+                    {
+                        int index = i;
+
+                        resultHost.Add(new SongRow(player, matches[index])
+                        {
+                            Action = () => _ = player.PlayAtAsync(matches, index),
+                        });
+                    }
+                }
+                catch (Exception e)
+                {
+                    AppLog.Ui.Add($"听歌识曲失败：{e.Message}", LogLevel.Error, e);
+
+                    if (version == contentVersion)
+                        status.Text = $"识别失败：{e.Message}";
+                }
+                finally
+                {
+                    busy = false;
+
+                    if (version == contentVersion)
+                        setEnabled(true);
+                }
+            }
+
+            void setEnabled(bool enabled)
+            {
+                micButton.Enabled.Value = enabled;
+                fileButton.Enabled.Value = enabled;
+                systemButton.Enabled.Value = enabled;
+            }
+        }
+
         // -------- 设置 --------
 
         /// <summary>
@@ -895,6 +1066,18 @@ namespace OsuPlayer.Game.Screens.Components
                 Current = config.GetBindable<float>(OsuSetting.MenuCursorSize),
                 KeyboardStep = 0.01f,
                 LabelFormat = v => $"{v:0.##}x",
+            });
+            // 界面缩放：只作用于界面层（顶栏 / 标题 / 底栏 / 侧栏等），圆饼与歌词扇形保持原尺寸。
+            // 拖动过程中不即时应用（TransferValueOnCommit），否则被缩放的滑杆会随缩放移动，
+            // 指针位置不断换算成更大的值，一次拖动就会直接冲到最大值。
+            children.Add(new FormSliderBar<float>
+            {
+                Caption = "界面缩放",
+                HintText = "顶栏、标题、底栏与侧栏等界面元素的缩放倍数；播放器圆饼（含歌词扇形）保持原尺寸",
+                Current = player.UiScale,
+                KeyboardStep = 0.05f,
+                LabelFormat = v => $"{v:0.##}x",
+                TransferValueOnCommit = true,
             });
 
             // -------- 联动（与其他桌面程序互通） --------
@@ -1143,8 +1326,9 @@ namespace OsuPlayer.Game.Screens.Components
         // -------- 在线搜索歌词 --------
 
         /// <summary>
-        /// 本地导入的音乐通常没有歌词。这里用「当前歌名」做关键词搜在线歌曲，点选其中一首就把
-        /// 它的歌词套用到当前正在播放的曲目上（不切换播放）。
+        /// 本地导入的音乐通常没有歌词。这里用「当前歌名」做关键词搜在线歌曲：
+        /// **打开页面就直接搜一次**（不用先点输入框再回车），结果就地渲染在搜索框下方；
+        /// 改关键词回车会重新搜。点选其中一首即把它的歌词、歌名、歌手和封面套用到当前曲目（不切换播放）。
         /// </summary>
         private void buildLyricsSearch()
         {
@@ -1161,7 +1345,7 @@ namespace OsuPlayer.Game.Screens.Components
             var box = new OsuTextBox
             {
                 RelativeSizeAxes = Axes.X,
-                PlaceholderText = "输入歌名，回车搜索",
+                PlaceholderText = "输入歌名，回车重新搜索",
                 Text = current.Name,
             };
 
@@ -1170,8 +1354,16 @@ namespace OsuPlayer.Game.Screens.Components
                 RelativeSizeAxes = Axes.X,
                 AutoSizeAxes = Axes.Y,
             };
-            hint.AddText($"为《{current.DisplayText}》找歌词：搜索后点选同名歌曲即可套用它的歌词（不会切换播放）。",
+            hint.AddText($"为《{current.DisplayText}》找歌词：点选同名歌曲即可套用它的歌词、歌名、歌手与封面（不会切换播放）。",
                 t => t.Colour = Color4.Gray);
+
+            var resultsHost = new FillFlowContainer<Drawable>
+            {
+                RelativeSizeAxes = Axes.X,
+                AutoSizeAxes = Axes.Y,
+                Direction = FillDirection.Vertical,
+                Spacing = new Vector2(0, 6),
+            };
 
             contentHost.Add(new FillFlowContainer
             {
@@ -1179,90 +1371,89 @@ namespace OsuPlayer.Game.Screens.Components
                 AutoSizeAxes = Axes.Y,
                 Direction = FillDirection.Vertical,
                 Spacing = new Vector2(0, 10),
-                Children = new Drawable[] { box, hint },
+                Children = new Drawable[] { box, hint, resultsHost },
             });
 
             searchBox = box;
 
             box.OnCommit += (_, _) =>
             {
-                string keyword = box.Text;
-                if (string.IsNullOrWhiteSpace(keyword)) return;
+                string keyword = box.Text.Trim();
 
-                AppLog.Ui.Add($"搜索歌词：“{keyword.Trim()}”", LogLevel.Important);
-                pushNavigation($"歌词：{keyword.Trim()}", buildLyricsSearch);
-                loadLyricsResults(keyword.Trim());
+                if (keyword.Length == 0)
+                    return;
+
+                AppLog.Ui.Add($"搜索歌词：“{keyword}”", LogLevel.Important);
+                loadLyricsResults(keyword, resultsHost);
             };
 
-            Schedule(() => GetContainingFocusManager()?.ChangeFocus(box));
+            // 打开即出结果；也不再抢输入框焦点，避免一进页面就处于「等待回车」的状态。
+            loadLyricsResults(current.Name.Trim(), resultsHost);
         }
 
-        private async void loadLyricsResults(string keyword)
+        /// <summary>本页搜索请求的序号：只渲染最后一次搜索的结果，避免慢请求覆盖新结果。</summary>
+        private int lyricsSearchToken;
+
+        private async void loadLyricsResults(string keyword, FillFlowContainer<Drawable> host)
         {
-            int version = contentVersion;
-            setPlaceholder("搜索中…");
+            int token = ++lyricsSearchToken;
+
+            host.Clear();
+            host.Add(buildLyricsStatus($"正在搜索“{keyword}”…", Color4.Khaki));
 
             try
             {
                 IReadOnlyList<SongInfo> songs = await player.SearchAsync(keyword);
 
-                if (version != contentVersion)
+                // 页面已切走（host 被销毁）或又发起了新搜索：这次结果作废。
+                if (token != lyricsSearchToken || host.Parent is null)
                 {
-                    AppLog.Ui.Add($"歌词候选结果已过期（页面已切换），丢弃 {songs.Count} 行");
+                    AppLog.Ui.Add($"歌词候选结果已过期，丢弃 {songs.Count} 行");
                     return;
                 }
 
                 AppLog.Ui.Add($"歌词候选渲染：{songs.Count} 行");
-                showLyricsResults(songs);
+
+                host.Clear();
+
+                if (songs.Count == 0)
+                {
+                    host.Add(buildLyricsStatus($"没有搜到“{keyword}”相关的歌曲。", Color4.LightGray));
+                    return;
+                }
+
+                var status = buildLyricsStatus("点选一首歌套用它的歌词、歌名、歌手与封面", Color4.Khaki);
+                host.Add(status);
+
+                foreach (SongInfo song in songs)
+                {
+                    SongInfo captured = song;
+
+                    host.Add(new SongRow(player, captured)
+                    {
+                        // 与普通列表不同：这里不播放，只借歌词。
+                        Action = () => _ = applyLyricsAsync(captured, status),
+                    });
+                }
             }
             catch (Exception e)
             {
                 AppLog.Ui.Add($"歌词搜索失败：{e.Message}", LogLevel.Error, e);
 
-                if (version == contentVersion)
-                    setPlaceholder($"搜索失败：{e.Message}");
-            }
-        }
-
-        private void showLyricsResults(IReadOnlyList<SongInfo> songs)
-        {
-            contentHost.Clear();
-
-            if (songs.Count == 0)
-            {
-                setPlaceholder("没有搜到歌曲。");
-                return;
-            }
-
-            var status = new SpriteText
-            {
-                Font = OsuFont.GetFont(size: 16),
-                Colour = Color4.Khaki,
-                Text = "点选一首歌套用它的歌词",
-            };
-
-            var flow = new FillFlowContainer<Drawable>
-            {
-                RelativeSizeAxes = Axes.X,
-                AutoSizeAxes = Axes.Y,
-                Direction = FillDirection.Vertical,
-                Spacing = new Vector2(0, 6),
-                Children = new Drawable[] { status },
-            };
-
-            foreach (SongInfo song in songs)
-            {
-                SongInfo captured = song;
-
-                flow.Add(new SongRow(player, captured)
+                if (token == lyricsSearchToken && host.Parent is not null)
                 {
-                    // 与普通列表不同：这里不播放，只借歌词。
-                    Action = () => _ = applyLyricsAsync(captured, status),
-                });
+                    host.Clear();
+                    host.Add(buildLyricsStatus($"搜索失败：{e.Message}", danger_colour));
+                }
             }
-
-            contentHost.Add(flow);
         }
+
+        private static SpriteText buildLyricsStatus(string text, Color4 colour) => new()
+        {
+            Font = OsuFont.GetFont(size: 16),
+            Colour = colour,
+            Text = text,
+        };
 
         private async Task applyLyricsAsync(SongInfo source, SpriteText status)
         {
@@ -1388,6 +1579,7 @@ namespace OsuPlayer.Game.Screens.Components
         private void buildHistory()
         {
             deleteSelectedButton = null;
+            selectAllButton = null;
 
             showSongs(player.History.ToList(), buildSelectionToolbar(),
                 (row, song) => decorateManageableRow(PanelKind.History, row, song));
@@ -1420,8 +1612,13 @@ namespace OsuPlayer.Game.Screens.Components
                 selectionMode = false;
                 selectedKeys.Clear();
                 deleteSelectedButton = null;
+                selectAllButton = null;
                 refreshSelectionPage();
             }, 18));
+
+            // 全选 / 取消全选：只作用于当前显示的列表（本地音乐里被搜索过滤后的结果）。
+            selectAllButton = new UiTextButton(selectAllLabel(), toggleSelectAll, 18);
+            toolbar.Add(selectAllButton);
 
             deleteSelectedButton = new UiTextButton(deleteSelectionLabel(), confirmDeleteSelected, 18)
             {
@@ -1434,6 +1631,28 @@ namespace OsuPlayer.Game.Screens.Components
 
         private string deleteSelectionLabel() => $"删除选中 ({selectedKeys.Count})";
 
+        /// <summary>当前显示的列表是否已全部选中（决定「全选」按钮显示成「取消全选」）。</summary>
+        private bool allSelected => currentList.Count > 0
+                                    && currentList.All(song => selectedKeys.Contains(MusicPlayer.KeyOf(song)));
+
+        private string selectAllLabel() => allSelected ? "取消全选" : "全选";
+
+        /// <summary>全选当前显示的列表；已经全选时再点一次取消全部选中。</summary>
+        private void toggleSelectAll()
+        {
+            if (allSelected)
+            {
+                selectedKeys.Clear();
+            }
+            else
+            {
+                foreach (SongInfo song in currentList)
+                    selectedKeys.Add(MusicPlayer.KeyOf(song));
+            }
+
+            refreshSelectionPage();
+        }
+
         private void refreshSelectionCount()
         {
             if (deleteSelectedButton is null)
@@ -1441,6 +1660,9 @@ namespace OsuPlayer.Game.Screens.Components
 
             deleteSelectedButton.Text = deleteSelectionLabel();
             deleteSelectedButton.LabelColour = selectedKeys.Count > 0 ? danger_colour : Color4.Gray;
+
+            if (selectAllButton is not null)
+                selectAllButton.Text = selectAllLabel();
         }
 
         private void refreshSelectionPage()
@@ -1510,6 +1732,7 @@ namespace OsuPlayer.Game.Screens.Components
                 selectionMode = false;
                 selectedKeys.Clear();
                 deleteSelectedButton = null;
+                selectAllButton = null;
 
                 if (currentKind == kind)
                     refreshSelectionPage();
@@ -1543,6 +1766,16 @@ namespace OsuPlayer.Game.Screens.Components
 
         /// <summary>本地库的过滤关键词（歌名或歌手任一命中即显示）。</summary>
         private string localFilter = string.Empty;
+
+        /// <summary>本地音乐当前的排序方式（面板内记住，切页不丢）。</summary>
+        private LocalSortMode localSort = new(LocalSortField.FileName, false);
+
+        /// <summary>本次重绘读到的文件属性，排序与行尾附加信息共用同一份，避免每首歌读两次磁盘。</summary>
+        private readonly Dictionary<string, LocalFileFacts> localFacts = new(StringComparer.OrdinalIgnoreCase);
+
+        private static readonly Color4 sort_active_colour = new(255, 102, 171, 255);
+        private static readonly Color4 sort_idle_colour = new(200, 200, 215, 255);
+        private static readonly Color4 sort_label_colour = new(150, 150, 168, 255);
 
         private void buildLocal()
         {
@@ -1578,6 +1811,27 @@ namespace OsuPlayer.Game.Screens.Components
                 Spacing = new Vector2(0, 6),
             };
 
+            // 操作行：导入按钮常驻；未进入多选时「多选」跟在它右边。
+            var actionRow = new FillFlowContainer
+            {
+                AutoSizeAxes = Axes.Both,
+                Direction = FillDirection.Horizontal,
+                Spacing = new Vector2(18, 0),
+                Children = selectionMode
+                    ? new Drawable[] { importButton }
+                    : new Drawable[] { importButton, buildSelectionToolbar() },
+            };
+
+            var headerChildren = new List<Drawable> { actionRow };
+
+            // 多选工具条（取消 / 全选 / 删除选中）另起一行：150px 的导入按钮 + 三个按钮同排会超出面板宽度。
+            if (selectionMode)
+                headerChildren.Add(buildSelectionToolbar());
+
+            headerChildren.Add(hint);
+            headerChildren.Add(searchBox);
+            headerChildren.Add(buildLocalSortControls());
+
             contentHost.Add(new FillFlowContainer
             {
                 RelativeSizeAxes = Axes.X,
@@ -1593,18 +1847,7 @@ namespace OsuPlayer.Game.Screens.Components
                         Direction = FillDirection.Vertical,
                         Spacing = new Vector2(0, 6),
                         Margin = new MarginPadding { Bottom = 8 },
-                        Children = new Drawable[]
-                        {
-                            new FillFlowContainer
-                            {
-                                AutoSizeAxes = Axes.Both,
-                                Direction = FillDirection.Horizontal,
-                                Spacing = new Vector2(18, 0),
-                                Children = new Drawable[] { importButton, buildSelectionToolbar() },
-                            },
-                            hint,
-                            searchBox,
-                        },
+                        Children = headerChildren,
                     },
                     rowsHost,
                 },
@@ -1617,7 +1860,121 @@ namespace OsuPlayer.Game.Screens.Components
             }, true);
         }
 
-        /// <summary>按当前过滤词重建本地列表；行容器整体换掉，旧的逐帧添加到一半也会自动停下。</summary>
+        /// <summary>
+        /// 本地音乐的排序选择器：第一行选字段，第二行选方向。
+        /// 面板只有 400px 宽，14 种「字段 + 方向」组合不塞进一个下拉，而是拆成两排按钮，
+        /// 当前生效的字段与方向用粉色标出。
+        /// </summary>
+        private Drawable buildLocalSortControls()
+        {
+            // 面板内容区只有约 362px 宽（400 - 左右 padding - 滚动条），而 FillFlowContainer
+            // 横向排列时【不会换行】，超出部分直接溢出被面板裁掉。所以这里手动分两排：
+            // 短标签一排，四字标签一排，两排都留足余量。
+            var fieldRows = new FillFlowContainer
+            {
+                RelativeSizeAxes = Axes.X,
+                AutoSizeAxes = Axes.Y,
+                Direction = FillDirection.Vertical,
+                Spacing = new Vector2(0, 4),
+                Children = new Drawable[]
+                {
+                    buildSortRow("排序", new[] { LocalSortField.FileName, LocalSortField.Title, LocalSortField.Artist }),
+                    buildSortRow(null, new[] { LocalSortField.Modified, LocalSortField.Created, LocalSortField.Size, LocalSortField.Extension }),
+                },
+            };
+
+            var directionRow = new FillFlowContainer
+            {
+                AutoSizeAxes = Axes.Both,
+                Direction = FillDirection.Horizontal,
+                Spacing = new Vector2(4, 4),
+            };
+
+            directionRow.Add(new SpriteText
+            {
+                Font = OsuFont.GetFont(size: 15),
+                Text = "方向",
+                Colour = sort_label_colour,
+                Margin = new MarginPadding { Right = 2, Top = 6 },
+            });
+
+            foreach (bool descending in new[] { false, true })
+            {
+                bool captured = descending;
+
+                directionRow.Add(new UiTextButton(descending ? "倒序" : "正序",
+                    () => setLocalSort(localSort.Field, captured), 15, new MarginPadding { Horizontal = 6, Vertical = 4 })
+                {
+                    LabelColour = localSort.Descending == descending ? sort_active_colour : sort_idle_colour,
+                });
+            }
+
+            return new FillFlowContainer
+            {
+                RelativeSizeAxes = Axes.X,
+                AutoSizeAxes = Axes.Y,
+                Direction = FillDirection.Vertical,
+                Spacing = new Vector2(0, 4),
+                Children = new Drawable[] { fieldRows, directionRow },
+            };
+        }
+
+        /// <summary>
+        /// 一排排序字段按钮。<paramref name="label"/> 为 null 时用等宽占位撑出与首排标题相同的缩进，
+        /// 让两排按钮左边缘对齐。
+        /// </summary>
+        private Drawable buildSortRow(string? label, IReadOnlyList<LocalSortField> fields)
+        {
+            var row = new FillFlowContainer
+            {
+                AutoSizeAxes = Axes.Both,
+                Direction = FillDirection.Horizontal,
+                Spacing = new Vector2(3, 4),
+            };
+
+            if (label is null)
+            {
+                // 与「排序」二字 + 右侧留白等宽。
+                row.Add(new Container { Width = 32 });
+            }
+            else
+            {
+                row.Add(new SpriteText
+                {
+                    Font = OsuFont.GetFont(size: 15),
+                    Text = label,
+                    Colour = sort_label_colour,
+                    // 按钮自带 4px 上下留白，标题下移这么多才能和按钮文字同一条基线。
+                    Margin = new MarginPadding { Right = 2, Top = 6 },
+                });
+            }
+
+            foreach (LocalSortField field in fields)
+            {
+                LocalSortField captured = field;
+
+                row.Add(new UiTextButton(new LocalSortMode(field, localSort.Descending).FieldLabel,
+                    () => setLocalSort(captured, localSort.Descending), 15, new MarginPadding { Horizontal = 6, Vertical = 4 })
+                {
+                    LabelColour = localSort.Field == field ? sort_active_colour : sort_idle_colour,
+                });
+            }
+
+            return row;
+        }
+
+        /// <summary>切换排序方式并重绘列表；字段与方向都没变时不做任何事。</summary>
+        private void setLocalSort(LocalSortField field, bool descending)
+        {
+            if (localSort.Field == field && localSort.Descending == descending)
+                return;
+
+            localSort = new LocalSortMode(field, descending);
+            AppLog.Ui.Add($"本地音乐排序：{localSort}", LogLevel.Important);
+            buildLocal();
+        }
+
+        /// <summary>按当前过滤词与排序方式重建本地列表；行容器整体换掉，旧的逐帧添加到一半也会自动停下。</summary>
         private void rebuildLocalRows(FillFlowContainer<Drawable> host)
         {
             host.Clear();
@@ -1625,9 +1982,16 @@ namespace OsuPlayer.Game.Screens.Components
             string keyword = localFilter.Trim();
             List<SongInfo> all = player.LocalTracks.ToList();
 
-            List<SongInfo> matches = keyword.Length == 0
+            IReadOnlyList<SongInfo> matches = keyword.Length == 0
                 ? all
                 : all.Where(song => matchesLocalFilter(song, keyword)).ToList();
+
+            localFacts.Clear();
+
+            foreach (SongInfo song in matches)
+                localFacts[factsKey(song)] = LocalFileFacts.Read(song.LocalPath);
+
+            matches = localSort.Apply(matches, factsFor);
 
             // 点击播放走的是 currentList，列表被过滤后应该只在命中结果里连播。
             currentList = matches;
@@ -1656,8 +2020,20 @@ namespace OsuPlayer.Game.Screens.Components
                 return;
             }
 
-            addSongRowsBatched(host, matches, (row, song) => decorateManageableRow(PanelKind.Local, row, song));
+            addSongRowsBatched(host, matches, (row, song) =>
+            {
+                string extra = localSort.ExtraText(song, factsFor(song));
+
+                // 未解析到元数据的本地曲目，歌名本身就是文件名：再在右边重复一遍没有意义。
+                row.ExtraInfo = string.Equals(extra, song.Name, StringComparison.OrdinalIgnoreCase) ? null : extra;
+                decorateManageableRow(PanelKind.Local, row, song);
+            });
         }
+
+        private LocalFileFacts factsFor(SongInfo song)
+            => localFacts.TryGetValue(factsKey(song), out LocalFileFacts facts) ? facts : LocalFileFacts.Empty;
+
+        private static string factsKey(SongInfo song) => song.LocalPath ?? song.Hash;
 
         private static bool matchesLocalFilter(SongInfo song, string keyword)
             => song.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase)
@@ -1918,9 +2294,25 @@ namespace OsuPlayer.Game.Screens.Components
                 Colour = Color4.LightGray,
             };
 
-            var detailText = new SpriteText
+            // 性别 / 生日 / 乐龄各占一行：头像占掉 96px 之后信息列只剩两百多像素，
+            // 挤成一行会被面板右边裁掉（性别是「未知」时更长，末尾的「年」直接看不到）。
+            var genderText = new SpriteText
             {
-                Text = "资料查询中…",
+                Text = "性别：查询中…",
+                Font = OsuFont.GetFont(size: 18),
+                Colour = Color4.LightGray,
+            };
+
+            var birthdayText = new SpriteText
+            {
+                Text = "生日：查询中…",
+                Font = OsuFont.GetFont(size: 18),
+                Colour = Color4.LightGray,
+            };
+
+            var ageText = new SpriteText
+            {
+                Text = "乐龄：查询中…",
                 Font = OsuFont.GetFont(size: 18),
                 Colour = Color4.LightGray,
             };
@@ -1959,7 +2351,7 @@ namespace OsuPlayer.Game.Screens.Components
                                 AutoSizeAxes = Axes.Both,
                                 Direction = FillDirection.Vertical,
                                 Spacing = new Vector2(0, 6),
-                                Children = new Drawable[] { nicknameText, idText, detailText },
+                                Children = new Drawable[] { nicknameText, idText, genderText, birthdayText, ageText },
                             },
                         },
                     },
@@ -2002,7 +2394,9 @@ namespace OsuPlayer.Game.Screens.Components
                         if (!string.IsNullOrEmpty(profile.AvatarUrl))
                             avatar.SetUrl(profile.AvatarUrl);
 
-                        detailText.Text = $"性别：{profile.Gender}    生日：{profile.Birthday}    乐龄：{profile.MusicAge}";
+                        genderText.Text = $"性别：{profile.Gender}";
+                        birthdayText.Text = $"生日：{profile.Birthday}";
+                        ageText.Text = $"乐龄：{profile.MusicAge}";
                     });
                 }
                 catch (Exception e)
@@ -2012,7 +2406,11 @@ namespace OsuPlayer.Game.Screens.Components
                     Scheduler.Add(() =>
                     {
                         if (player.ActivePlatform.Value == MusicPlatform.NetEase)
-                            detailText.Text = "资料加载失败";
+                        {
+                            genderText.Text = "资料加载失败";
+                            birthdayText.Text = string.Empty;
+                            ageText.Text = string.Empty;
+                        }
                     });
                 }
             }

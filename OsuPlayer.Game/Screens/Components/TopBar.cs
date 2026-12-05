@@ -96,6 +96,7 @@ namespace OsuPlayer.Game.Screens.Components
                     AutoSizeAxes = Axes.Both,
                     Children = new Drawable[]
                     {
+                        nav(FontAwesome.Solid.Microphone, "听歌识曲", PanelKind.Recognition),
                         nav(FontAwesome.Solid.Music, "正在播放", PanelKind.Queue),
                         accountButton = new AccountAvatarButton(player.OnlineTextures,
                             () => OnNavigate?.Invoke(PanelKind.Account)),

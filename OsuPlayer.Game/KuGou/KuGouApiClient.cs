@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -39,7 +40,10 @@ namespace OsuPlayer.Game.KuGou
         bool IncludeUuid = true,
         string? Router = null,
         // 逐个接口要覆盖的请求头（登录接口用专属的 User-Agent 与 support-calm，标准头不够用）。
-        IReadOnlyDictionary<string, string>? Headers = null);
+        IReadOnlyDictionary<string, string>? Headers = null,
+        // 二进制请求体（听歌识曲上传裸 PCM）：有值时忽略 Body，并以 octet-stream 发送。
+        byte[]? RawBody = null,
+        string? ContentType = null);
 
     /// <summary>
     /// HTTP transport for the three KuGou request flavours verified live (2026-10):
@@ -131,7 +135,11 @@ namespace OsuPlayer.Game.KuGou
                 }
 
                 if (request.Sign == KuGouSignKind.Android)
-                    parameters["signature"] = KuGouSigner.SignatureAndroid(parameters, bodyJson, session.Platform);
+                {
+                    parameters["signature"] = request.RawBody is { } rawBody
+                        ? KuGouSigner.SignatureAndroid(parameters, rawBody, session.Platform)
+                        : KuGouSigner.SignatureAndroid(parameters, bodyJson, session.Platform);
+                }
                 else if (request.Sign == KuGouSignKind.Web)
                     parameters["signature"] = KuGouSigner.SignatureWeb(parameters, bodyJson);
 
@@ -175,7 +183,18 @@ namespace OsuPlayer.Game.KuGou
                 }
 
                 if (request.Method == HttpMethod.Post)
-                    httpRequest.Content = new StringContent(bodyJson, Encoding.UTF8, "application/json");
+                {
+                    if (request.RawBody is { } rawBody)
+                    {
+                        var content = new ByteArrayContent(rawBody);
+                        content.Headers.ContentType = new MediaTypeHeaderValue(request.ContentType ?? "application/octet-stream");
+                        httpRequest.Content = content;
+                    }
+                    else
+                    {
+                        httpRequest.Content = new StringContent(bodyJson, Encoding.UTF8, "application/json");
+                    }
+                }
 
                 if (Environment.GetEnvironmentVariable("KUGOU_DEBUG_RAW") == "1")
                 {

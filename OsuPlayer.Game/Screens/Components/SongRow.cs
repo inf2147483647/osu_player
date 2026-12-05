@@ -43,14 +43,26 @@ namespace OsuPlayer.Game.Screens.Components
         private SpriteText nameText = null!;
         private SpriteText artistText = null!;
         private SpriteText badgeText = null!;
+        private OnlineSprite coverSprite = null!;
         private float swipeOffset;
         private bool dragged;
+
+        /// <summary>本行的封面地址；<see cref="coverRequested"/> 为真之前一直等着滚进视口再请求。</summary>
+        private string? coverUrl;
+
+        private bool coverRequested;
 
         /// <summary>左滑超过阈值后触发；为 null 时该行不启用左滑删除。</summary>
         public Action? SwipeDeleteRequested { get; set; }
 
         /// <summary>多选模式：点击整行只切换选中状态，不触发播放。</summary>
         public bool Selectable { get; set; }
+
+        /// <summary>
+        /// 排序依据的附加信息（文件大小 / 扩展名 / 修改或创建日期 / 文件名）。
+        /// 本地音乐按这些字段排序时行尾显示它，让排序依据一眼可见。
+        /// </summary>
+        public string? ExtraInfo { get; set; }
 
         public bool IsSelected { get; private set; }
 
@@ -78,6 +90,8 @@ namespace OsuPlayer.Game.Screens.Components
             CornerRadius = 6;
 
             string duration = song.DurationText;
+
+            coverUrl = song.CoverUrl;
 
             selectionBg = new Box
             {
@@ -117,16 +131,18 @@ namespace OsuPlayer.Game.Screens.Components
                 Truncate = true,
             };
 
+            coverSprite = new OnlineSprite(player.OnlineTextures)
+            {
+                Position = new Vector2(6, 6),
+                Size = new Vector2(42),
+                FillMode = FillMode.Fill,
+            };
+
             var contentChildren = new List<Drawable>
             {
                 selectionBg,
                 hoverBg,
-                new OnlineSprite(player.OnlineTextures)
-                {
-                    Position = new Vector2(6, 6),
-                    Size = new Vector2(42),
-                    FillMode = FillMode.Fill,
-                }.With(s => s.SetUrl(song.CoverUrl)),
+                coverSprite,
                 new FillFlowContainer
                 {
                     Position = new Vector2(58, 7),
@@ -174,6 +190,24 @@ namespace OsuPlayer.Game.Screens.Components
                 });
             }
 
+            if (!string.IsNullOrEmpty(ExtraInfo))
+            {
+                // 名字给附加信息让位，避免两边在行顶相撞。
+                nameText.MaxWidth = 168;
+
+                contentChildren.Add(new SpriteText
+                {
+                    Anchor = Anchor.TopRight,
+                    Origin = Anchor.TopRight,
+                    Position = new Vector2(Selectable ? -36 : -8, 10),
+                    Font = OsuFont.GetFont(size: 14),
+                    Text = ExtraInfo,
+                    Colour = new Color4(150, 150, 168, 255),
+                    MaxWidth = 150,
+                    Truncate = true,
+                });
+            }
+
             Children = new Drawable[]
             {
                 // 左滑后露出的删除底板。宽度跟随滑动距离：未滑动时宽度为 0，避免透出红色和“删除”字样。
@@ -210,6 +244,46 @@ namespace OsuPlayer.Game.Screens.Components
             player.CurrentSong.BindValueChanged(_ => Schedule(updateActive), true);
             updateFeeBadge();
             updateSelectionVisual();
+        }
+
+        protected override void Update()
+        {
+            base.Update();
+
+            if (!coverRequested && isNearViewport())
+            {
+                coverRequested = true;
+                coverSprite.SetUrl(coverUrl);
+            }
+        }
+
+        /// <summary>视口上下各预取多远（像素），滚到之前就把封面准备好。</summary>
+        private const float cover_prefetch_margin = 200;
+
+        /// <summary>
+        /// 封面只有滚到视口附近才真正去下载。
+        ///
+        /// <para>为什么不能建行时就下：侧面板一次会建出几百行（播放历史 400+、本地音乐 600+），
+        /// 每行都在构造时 SetUrl 的话，几百个纹理请求同时进入框架的 <c>Task.Run(() =&gt; Get())</c>
+        /// ——封面下载是阻塞式同步 I/O，还会在并发槽位上等最多 3 秒；线程池被它们占满后，
+        /// 连播放本地歌曲（同样要一个线程池线程去解码文件）都得排在队尾，实测点了本地歌要 9 秒才响，
+        /// 启动后那段时间因此「什么都播不了」。改成按视口加载后，同时在飞的封面只有二十来个。</para>
+        /// </summary>
+        private bool isNearViewport()
+        {
+            Drawable? ancestor = Parent;
+
+            while (ancestor is not null and not IScrollContainer)
+                ancestor = ancestor.Parent;
+
+            // 不在滚动容器里（例如别处单独用这一行）就当作可见，保持原有行为。
+            if (ancestor is null)
+                return true;
+
+            Vector2 position = this.ToSpaceOfOtherDrawable(Vector2.Zero, ancestor);
+
+            return position.Y + DrawHeight > -cover_prefetch_margin
+                   && position.Y < ancestor.DrawHeight + cover_prefetch_margin;
         }
 
         /// <summary>VIP/付费标识 → 平台标签 → 歌名。本地导入的文件不属于任何平台，不标来源。</summary>

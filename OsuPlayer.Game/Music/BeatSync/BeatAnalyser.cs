@@ -62,8 +62,11 @@ namespace OsuPlayer.Game.Music.BeatSync
         /// <summary>
         /// 起音包络峰相对「拍」的系统性滞后（ms）：低频起音建立需要时间，帧差分又在能量上升沿
         /// 达峰。用真值 timing 回归得到 ~50ms；不补偿时首拍中位误差 ~70ms。
+        ///
+        /// 公开给显示端：拍点被提前了这么多，频谱/波形也必须同样提前，否则「听起来对齐」时
+        /// 指示器会落在波峰前面（差量正好是 该值减去 osu! 的 WAVEFORM_VISUAL_OFFSET）。
         /// </summary>
-        private const double onset_peak_latency_ms = 46;
+        public const double OnsetPeakLatencyMs = 46;
 
         /// <summary>相位拟合使用的开头时长（秒）：避开长窗口里 BPM 微小偏差造成的累积漂移。</summary>
         private const double phase_fit_window_s = 15;
@@ -392,7 +395,7 @@ namespace OsuPlayer.Game.Music.BeatSync
 
             // 起音包络的峰比「拍」本身晚约 50ms（低频起音建立 + 帧差分平滑的固定延迟）。
             // 用真值 timing 回归得到：不补偿时首拍中位误差 ~70ms，减 50ms 后 ~64% 命中 ±30ms。
-            beatPhaseMs -= onset_peak_latency_ms;
+            beatPhaseMs -= OnsetPeakLatencyMs;
 
             // The tempo engines only pin beats onto real onsets; which beat of the 4/4 measure is
             // the downbeat is a bar-level decision. Re-anchor the grid so that beatIndex % 4 == 0
@@ -665,6 +668,90 @@ namespace OsuPlayer.Game.Music.BeatSync
         /// 那边是 BASS 的 FFT512 帧中心），混用会引入对不齐的误差。
         /// </summary>
         internal static (float[] Samples, int SampleRate) DecodeMonoSamples(byte[] audio) => decodeMonoSamplesCore(audio);
+
+        /// <summary>
+        /// 解码整曲并抽取波形包络（timing 编辑器的频谱用）。只做一次线性解码、按 5ms 取绝对值峰值，
+        /// 比再跑一遍 FFT 特征便宜得多；拿不到解码流（BASS 未初始化 / 格式不支持）时返回 null。
+        /// </summary>
+        internal static WaveformPeaks? BuildWaveformPeaks(byte[] audio)
+        {
+            int handle = createDecodeStream(audio);
+
+            if (handle == 0)
+                return null;
+
+            try
+            {
+                Bass.ChannelGetInfo(handle, out ChannelInfo info);
+
+                int channels = Math.Max(1, info.Channels);
+                int samplesPerPoint = Math.Max(1, info.Frequency / WaveformPeaks.PointsPerSecond);
+
+                var buffer = new float[1 << 16];
+                var peaks = new List<float>(1 << 14);
+
+                float pointPeak = 0;
+                float loudest = 0;
+                int counted = 0;
+
+                while (true)
+                {
+                    int consumed = Bass.ChannelGetData(handle, buffer, buffer.Length * sizeof(float));
+
+                    if (consumed <= 0)
+                        break;
+
+                    int frames = consumed / sizeof(float) / channels;
+
+                    for (int f = 0; f < frames; f++)
+                    {
+                        float value = Math.Abs(buffer[f * channels]);
+
+                        if (channels > 1)
+                            value = Math.Max(value, Math.Abs(buffer[f * channels + 1]));
+
+                        if (value > pointPeak)
+                            pointPeak = value;
+
+                        if (++counted < samplesPerPoint)
+                            continue;
+
+                        peaks.Add(pointPeak);
+
+                        if (pointPeak > loudest)
+                            loudest = pointPeak;
+
+                        pointPeak = 0;
+                        counted = 0;
+                    }
+                }
+
+                if (counted > 0)
+                {
+                    peaks.Add(pointPeak);
+
+                    if (pointPeak > loudest)
+                        loudest = pointPeak;
+                }
+
+                if (peaks.Count == 0 || loudest <= 0)
+                    return null;
+
+                // 先按全曲最大峰值归一化，再做轻微的幂压缩：纯线性归一化时主歌与间奏几乎是一条直线，
+                // 压缩后安静段的鼓点也能看见（与 osu! 编辑器里波形可辨识的效果一致）。
+                var amplitudes = new float[peaks.Count];
+                float scale = 1f / loudest;
+
+                for (int i = 0; i < amplitudes.Length; i++)
+                    amplitudes[i] = MathF.Pow(Math.Min(1f, peaks[i] * scale), 0.72f);
+
+                return new WaveformPeaks(amplitudes);
+            }
+            finally
+            {
+                Bass.StreamFree(handle);
+            }
+        }
 
         private static (float[] Samples, int SampleRate) decodeMonoSamplesCore(byte[] audio)
         {

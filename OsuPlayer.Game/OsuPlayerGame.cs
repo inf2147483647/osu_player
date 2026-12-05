@@ -59,7 +59,7 @@ namespace OsuPlayer.Game
         /// provide the same dependency here (Ctrl-held subdivision of the metronome).
         /// </summary>
         [Cached]
-        private readonly BindableBeatDivisor beatDivisor = new BindableBeatDivisor();
+        private readonly BindableBeatDivisor beatDivisor = new BindableBeatDivisor(4);
 
         private readonly MusicBeatSyncProvider beatSyncProvider = new MusicBeatSyncProvider();
 

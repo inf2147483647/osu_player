@@ -10,7 +10,7 @@
          (Torus/Noto/Venera), UI samples and cursor come from the shipped osu! packages
          instead of being redrawn on top of the framework. -->
     <PackageReference Include="ppy.osu.Game" Version="2026.1026.0" />
-    <PackageReference Include="ppy.osu.Framework" Version="2026.1117.0" />
+    <PackageReference Include="ppy.osu.Framework" Version="2026.1204.0" />
     <!-- Ships the pre-baked Noto glyph atlases (CJK/kana/Hangul/Thai) that osu!framework requires.
          osu!framework cannot rasterise TTF/OTF at runtime, so fonts must come pre-baked. -->
     <PackageReference Include="ppy.osu.Game.Resources" Version="2026.1112.1" />
@@ -26,5 +26,8 @@
     <!-- CPU 核心温度：与 SystemMonitor 项目同一方案（LibreHardwareMonitor + PawnIO 内核驱动）。
          驱动只有管理员权限才能加载；普通权限下读数为 null，会自动回退到 WMI 的 ACPI 热区。 -->
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
+    <!-- 听歌识曲「录制电脑正在播放的声音」：WASAPI 回环采集。
+         不能用 ppy.ManagedBass.Wasapi —— 随包落地的 basswasapi.dll 只有 2.4.4，打开回环设备一律 NotAvailable。 -->
+    <PackageReference Include="NAudio" Version="3.3.0" />
   </ItemGroup>
 </Project>

@@ -115,6 +115,17 @@ namespace OsuPlayer.Game.Music
         /// </summary>
         public Bindable<CoverRotationMode> CoverRotation { get; } = new(CoverRotationMode.FollowLyrics);
 
+        /// <summary>
+        /// 界面缩放倍数（1 = 1366x768 设计稿原尺寸）。设置页「界面 → 界面缩放」写它，
+        /// 主界面据此缩放顶栏、标题、底栏与侧栏等界面元素；播放器圆饼与歌词扇形不参与缩放。
+        /// 随播放状态持久化。
+        /// </summary>
+        public BindableFloat UiScale { get; } = new(1f)
+        {
+            MinValue = 0.5f,
+            MaxValue = 1.5f,
+        };
+
         public Bindable<string> StatusText { get; } = new(string.Empty);
         public Bindable<string> CurrentCover { get; } = new(string.Empty);
 
@@ -157,6 +168,12 @@ namespace OsuPlayer.Game.Music
 
         /// <summary>曲目从磁盘导入（见 <see cref="SongInfo.LocalPath"/>），随播放状态一起持久化。</summary>
         public BindableList<SongInfo> LocalTracks { get; } = [];
+
+        /// <summary>
+        /// 用户从本地库删除过的文件路径：自动读取系统「音乐」文件夹时跳过它们，
+        /// 避免手动删掉的曲目下次启动又被扫回来。随播放状态持久化。
+        /// </summary>
+        private readonly HashSet<string> localRemovedPaths = new(StringComparer.OrdinalIgnoreCase);
 
         private Track? currentTrack;
         private int currentIndex = -1;
@@ -328,6 +345,18 @@ namespace OsuPlayer.Game.Music
         /// <summary>写入 player-state.json 的手动套用歌词条数上限（歌词文本较长，避免状态文件膨胀）。</summary>
         private const int lyric_overrides_persisted = 40;
 
+        /// <summary>写入 player-state.json 的「在线套用元数据」条数上限。</summary>
+        private const int metadata_overrides_persisted = 200;
+
+        /// <summary>
+        /// 从在线搜索结果套用过来的歌名 / 歌手 / 封面（键是曲目 hash）。
+        ///
+        /// 歌词存在 <see cref="lyricOverrides"/> 里，但歌名/歌手/封面是写在曲目对象上的；
+        /// 本地库重扫、条目被重建后那些改动就丢了。单独存一份，启动和重新导入时再套回去，
+        /// 用户不必为了同一首歌反复去在线歌词页搜索。
+        /// </summary>
+        private readonly Dictionary<string, SongInfo> metadataOverrides = new(StringComparer.OrdinalIgnoreCase);
+
         /// <summary>
         /// 播放历史上限。
         ///
@@ -420,12 +449,16 @@ namespace OsuPlayer.Game.Music
             FullscreenEffects.BindValueChanged(_ => queueStateSave());
             ClassIslandLyrics.BindValueChanged(_ => queueStateSave());
             CoverRotation.BindValueChanged(_ => queueStateSave());
+            UiScale.BindValueChanged(_ => queueStateSave());
             Liked.BindCollectionChanged((_, _) => queueStateSave());
             History.BindCollectionChanged((_, _) => queueStateSave());
             LocalTracks.BindCollectionChanged((_, _) => queueStateSave());
 
             // 桌面端把文件拖进窗口即可导入：.osu 套用 timing，音频 / 谱面压缩包进本地库。
             host.Window.DragDrop += onWindowDragDrop;
+
+            // 启动后自动读取系统「音乐」文件夹，把新增的音频补进本地库（已导入 / 已删除的跳过）。
+            _ = importUserMusicFolderAsync();
 
             // 恢复登录时若因平台身份变更丢弃了凭证，此时覆盖层已就绪，弹出提示。
             if (pendingLoginNotice is { } notice)
@@ -603,6 +636,19 @@ namespace OsuPlayer.Game.Music
             return AppLog.Player.TimeAsync($"搜索歌曲“{keyword}”",
                 () => mapAsync(() => api.SearchSongsAsync(keyword, 1, 30), KuGouMapper.SearchResults),
                 songs => $"，{songs.Count} 条结果");
+        }
+
+        /// <summary>
+        /// 听歌识曲：把 8kHz 单声道 16bit PCM 交给酷狗指纹库，返回按相似度排好序的匹配结果。
+        /// 指纹服务只有酷狗提供，所以网易云模式下也走酷狗识别，结果按酷狗曲目返回。
+        /// </summary>
+        public Task<IReadOnlyList<SongInfo>> RecogniseAsync(byte[] pcm, CancellationToken ct = default)
+        {
+            AppLog.Player.Add($"听歌识曲：上传 {pcm.Length / 1024}KB PCM（约 {pcm.Length / 16000.0:0.#} 秒）", LogLevel.Important);
+
+            return AppLog.Player.TimeAsync("听歌识曲",
+                () => mapAsync(() => api.RecogniseAsync(pcm, ct), KuGouMapper.RecognitionResults),
+                songs => songs.Count == 0 ? "，没有匹配到" : $"，匹配 {songs.Count} 首");
         }
 
         /// <summary>记录一次成功的搜索（去重后置顶），供搜索面板展示与持久化。</summary>
@@ -965,8 +1011,8 @@ namespace OsuPlayer.Game.Music
                     if (probes >= blind_box_probe_limit || ct.IsCancellationRequested)
                         break;
 
-                    // 歌名或歌手命中拦截词：与点歌拦截保持一致，直接跳过、不验证也不播放。
-                    if (ContainsBlockedKeyword(song.Name) || ContainsBlockedKeyword(song.Artist))
+                    // 只查歌名：歌手名里偶合拦截词不算命中，宁可遗漏也不误杀。命中则直接跳过，不验证也不播放。
+                    if (ContainsBlockedKeyword(song.Name))
                     {
                         skipped++;
                         AppLog.Player.Add($"盲盒跳过（命中拦截词）：{describe(song)}", LogLevel.Important);
@@ -1698,16 +1744,22 @@ namespace OsuPlayer.Game.Music
                     ["fullscreenEffects"] = FullscreenEffects.Value,
                     ["classIslandLyrics"] = ClassIslandLyrics.Value,
                     ["coverRotation"] = CoverRotation.Value.ToString(),
+                    ["uiScale"] = UiScale.Value,
                     // 当前平台：搜索 / 推荐 / 账号面板下次启动继续停在同一个平台。
                     ["activePlatform"] = ActivePlatform.Value.ToString(),
                     ["liked"] = new JArray(Liked.Select(toJson)),
                     ["history"] = new JArray(History.Select(toJson)),
                     ["local"] = new JArray(LocalTracks.Select(toJson)),
+                    // 从本地库删过、不希望被音乐文件夹自动扫描加回来的文件。
+                    ["localRemoved"] = new JArray(localRemovedPaths),
                     ["searchHistory"] = new JArray(searchHistory),
                     ["timings"] = new JObject(timingOverrides.Select(p => new JProperty(p.Key, timingToJson(p.Value)))),
                     // 手动套用的歌词（本地曲目没有在线 hash，靠歌名搜来的）：重启后仍然生效。
                     ["lyrics"] = new JObject(lyricOverrides.Take(lyric_overrides_persisted)
                                                           .Select(p => new JProperty(p.Key, p.Value))),
+                    // 在线套用过来的歌名 / 歌手 / 封面：本地库重建后照样能还原，不必重新搜索。
+                    ["metadata"] = new JObject(metadataOverrides.Take(metadata_overrides_persisted)
+                                                               .Select(p => new JProperty(p.Key, toJson(p.Value)))),
                     // 已解析的播放地址：重启后这些歌立刻可播，无需再等网关。
                     ["urls"] = new JArray(urlCache
                         .Where(e => e.Value.Expiry > DateTime.UtcNow)
@@ -1789,6 +1841,7 @@ namespace OsuPlayer.Game.Music
                 CoverRotation.Value = Enum.TryParse(state["coverRotation"]?.ToString(), out CoverRotationMode coverRotation)
                     ? coverRotation
                     : CoverRotation.Value;
+                UiScale.Value = (float)(state["uiScale"]?.Value<double>() ?? UiScale.Value);
 
                 string quality = state["quality"]?.ToString() ?? Quality.Value;
                 Quality.Value = quality;
@@ -1799,10 +1852,19 @@ namespace OsuPlayer.Game.Music
                         Liked.Add(fromJson(stored));
                 }
 
+                // 存档里可能已有旧版本写下的重复条目（当时按整条值判重，同一首歌换个来源就判成不同），
+                // 恢复时按曲目身份只留最前面那条，之后的写回就是干净的了。
+                var historyKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
                 foreach (JToken history in state["history"] ?? new JArray())
                 {
-                    if (history is JObject stored)
-                        History.Add(fromJson(stored));
+                    if (history is not JObject stored)
+                        continue;
+
+                    SongInfo restored = fromJson(stored);
+
+                    if (historyKeys.Add(KeyOf(restored)))
+                        History.Add(restored);
                 }
 
                 // 文件里的条数可能多于当前上限（旧版本写的、或手工改过的存档），恢复后立刻收敛到上限，
@@ -1814,6 +1876,15 @@ namespace OsuPlayer.Game.Music
                 {
                     if (local is JObject stored)
                         LocalTracks.Add(fromJson(stored));
+                }
+
+                repairGuessedLocalNames();
+                applyPersistedMetadata();
+
+                foreach (JToken removedPath in state["localRemoved"] ?? new JArray())
+                {
+                    if (removedPath.ToString() is { Length: > 0 } saved)
+                        localRemovedPaths.Add(saved);
                 }
 
                 foreach (JToken keyword in state["searchHistory"] ?? new JArray())
@@ -1877,6 +1948,16 @@ namespace OsuPlayer.Game.Music
                     }
                 }
 
+                // 在线套用过来的歌名 / 歌手 / 封面：先读进表，稍后统一套到本地库与历史里。
+                if (state["metadata"] is JObject metadata)
+                {
+                    foreach (JProperty entry in metadata.Properties())
+                    {
+                        if (entry.Value is JObject stored)
+                            metadataOverrides[entry.Name] = fromJson(stored);
+                    }
+                }
+
                 // 上次会话解析过的播放地址：直接复用，重启后点这些歌不再等网关。
                 foreach (JToken cached in state["urls"] ?? new JArray())
                 {
@@ -1907,6 +1988,64 @@ namespace OsuPlayer.Game.Music
             {
                 AppLog.Player.Add($"读取播放状态失败：{e.Message}", LogLevel.Error, e);
             }
+        }
+
+        /// <summary>
+        /// 旧版本导入音频时把文件名按「A - B」猜成「歌手 - 歌名」（顺序并不固定，经常猜反），
+        /// 同时把不带扩展名的原始文件名留在了 Album 里。这类条目的特征是
+        /// <c>Album == "歌手 - 歌名"</c>，据此可以无损地还原成「原始文件名 + 空歌手」。
+        /// 从谱面导入的曲目 Album 是谱面集名，不会被误判。
+        /// </summary>
+        private void repairGuessedLocalNames()
+        {
+            int repaired = 0;
+
+            for (int i = 0; i < LocalTracks.Count; i++)
+            {
+                SongInfo song = LocalTracks[i];
+
+                // CoverUrl 为空是旧条目的另一个特征：一旦套用过在线歌词，歌名/歌手/封面就来自在线结果，
+                // 这时即使 Album 恰好等于「歌手 - 歌名」也不该再被还原（否则会把刚套用的元数据撤销）。
+                if (!song.IsLocal || song.Artist.Length == 0 || song.CoverUrl is not null)
+                    continue;
+
+                // 从在线歌词页套用过元数据的条目不参与还原（那份歌名/歌手是用户确认过的）。
+                if (metadataOverrides.ContainsKey(song.Hash))
+                    continue;
+
+                if (!string.Equals(song.Album, $"{song.Artist} - {song.Name}", StringComparison.Ordinal))
+                    continue;
+
+                LocalTracks[i] = song with { Name = song.Album, Artist = string.Empty };
+                repaired++;
+            }
+
+            if (repaired > 0)
+                AppLog.Player.Add($"本地库修正 {repaired} 首旧版猜错歌名/歌手的条目，恢复为原始文件名", LogLevel.Important);
+        }
+
+        /// <summary>
+        /// 把持久化的「在线套用元数据」重新套到本地库 / 历史 / 队列上。
+        /// 本地库重扫或条目被重建后，套用过的歌名 / 歌手 / 封面靠这一步还原，用户不必重新搜索。
+        /// </summary>
+        private void applyPersistedMetadata()
+        {
+            if (metadataOverrides.Count == 0)
+                return;
+
+            int matches = 0;
+
+            foreach ((string hash, SongInfo source) in metadataOverrides)
+                matches += applyMetadataTo(LocalTracks, hash, source);
+
+            foreach ((string hash, SongInfo source) in metadataOverrides)
+                matches += applyMetadataTo(History, hash, source);
+
+            foreach ((string hash, SongInfo source) in metadataOverrides)
+                matches += applyMetadataTo(Queue, hash, source);
+
+            if (matches > 0)
+                AppLog.Player.Add($"已还原 {matches} 处在线套用的歌名 / 歌手 / 封面（共 {metadataOverrides.Count} 首）", LogLevel.Important);
         }
 
         private static JObject toJson(SongInfo song) => new()
@@ -2150,6 +2289,70 @@ namespace OsuPlayer.Game.Music
 
             return matches;
         }
+
+        /// <summary>
+        /// 把在线曲目 <paramref name="source"/> 的歌名 / 歌手 / 封面套到 id 为 <paramref name="songHash"/> 的曲目上
+        /// （队列、本地库、历史、当前曲目都同步）。本地音频没有元数据，套用歌词时顺带补齐，
+        /// 列表和中间的圆盘才不会一直是原始文件名 + 空封面。
+        ///
+        /// 调用方通常在后台线程（网络请求的续接），而封面/歌名一旦变化，监听方（中间圆盘、背景、
+        /// 外置歌词窗口）会直接改绘制树 —— 必须在更新线程上改，否则背景这类「新建一个 layer 再 Add」
+        /// 的监听会静默失效（表现为图标变了、背景一直不变）。
+        /// </summary>
+        private void applyMetadataSource(string songHash, SongInfo source) => Schedule(() =>
+        {
+            int matches = 0;
+
+            if (CurrentSong.Value is { } current && string.Equals(current.Hash, songHash, StringComparison.OrdinalIgnoreCase))
+            {
+                SongInfo updated = withMetadata(current, source);
+                CurrentSong.Value = updated;
+
+                // 封面是独立绑定的（中间圆盘、背景、外置歌词窗口都听 CurrentCover），
+                // 只改 CurrentSong 不会刷新图标与背景，这里必须一起推。
+                if (!string.Equals(updated.CoverUrl, current.CoverUrl, StringComparison.Ordinal))
+                    CurrentCover.Value = updated.CoverUrl?.Replace("{size}", "240") ?? string.Empty;
+
+                // 记进缓存：重启 / 重新导入后不必再去在线歌词页搜一次。
+                // 去掉 timing：它有自己的持久化表，再抄一份只会让状态文件翻倍。
+                metadataOverrides[songHash] = updated with { Timing = null };
+
+                matches++;
+            }
+
+            matches += applyMetadataTo(Queue, songHash, source);
+            matches += applyMetadataTo(LocalTracks, songHash, source);
+            matches += applyMetadataTo(History, songHash, source);
+
+            if (matches > 0)
+                queueStateSave();
+
+            AppLog.Player.Add($"在线元数据已套用：歌名/歌手/封面同步 {matches} 处", LogLevel.Important);
+        });
+
+        private static int applyMetadataTo(BindableList<SongInfo> list, string songHash, SongInfo source)
+        {
+            int matches = 0;
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (!string.Equals(list[i].Hash, songHash, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                list[i] = withMetadata(list[i], source);
+                matches++;
+            }
+
+            return matches;
+        }
+
+        /// <summary>只覆盖在线那边确实有的字段，缺的一律保留原值（同名歌曲不一定带全信息）。</summary>
+        private static SongInfo withMetadata(SongInfo song, SongInfo source) => song with
+        {
+            Name = source.Name.Length > 0 ? source.Name : song.Name,
+            Artist = source.Artist.Length > 0 ? source.Artist : song.Artist,
+            CoverUrl = source.CoverUrl ?? song.CoverUrl,
+        };
 
         // -------- 会员 / 付费 状态 --------
         // 徽标来自列表返回的 privilege/feetype（见 KuGouMapper.fee），随歌曲一起解析，
@@ -2629,10 +2832,26 @@ namespace OsuPlayer.Game.Music
         /// <see cref="LocalTracks"/>. Parsing and archive extraction run on a thread-pool thread; entries
         /// already in the library (same file) are skipped. Returns how many tracks were added.
         /// </summary>
-        public async Task<int> ImportLocalAsync(IReadOnlyList<string> paths)
+        public async Task<int> ImportLocalAsync(IReadOnlyList<string> paths, bool fromMusicFolder = false)
         {
             if (paths.Count == 0)
                 return 0;
+
+            if (fromMusicFolder)
+            {
+                // 音乐文件夹的自动扫描：用户手动从本地库删掉的曲目不再自动扫回来，
+                // 否则「删除」在下次启动时就白做了。
+                paths = paths.Where(path => !localRemovedPaths.Contains(path)).ToList();
+
+                if (paths.Count == 0)
+                    return 0;
+            }
+            else
+            {
+                // 手动导入（选文件 / 拖拽）等于用户明确要这首歌：解除之前删除留下的屏蔽。
+                foreach (string path in paths)
+                    localRemovedPaths.Remove(path);
+            }
 
             // 单独导入的 .osu 只带 timing，不产生曲目；其余文件走原有的音频 / 谱面压缩包导入。
             List<string> timingPaths = paths.Where(LocalImporter.IsTimingFile).ToList();
@@ -2662,15 +2881,18 @@ namespace OsuPlayer.Game.Music
             {
                 int added = 0;
 
-                foreach (SongInfo song in imported)
+                foreach (SongInfo importedSong in imported)
                 {
-                    if (song.LocalPath is not { } localPath)
+                    if (importedSong.LocalPath is not { } localPath)
                         continue;
 
                     if (LocalTracks.Any(t => string.Equals(t.LocalPath, localPath, StringComparison.OrdinalIgnoreCase)))
                         continue;
 
-                    LocalTracks.Add(song);
+                    // 之前从在线歌词页套用过元数据：重新导入（或本地库重建）后直接套回去。
+                    LocalTracks.Add(metadataOverrides.TryGetValue(importedSong.Hash, out SongInfo? cached)
+                        ? withMetadata(importedSong, cached)
+                        : importedSong);
                     added++;
                 }
 
@@ -2718,6 +2940,66 @@ namespace OsuPlayer.Game.Music
             return await completion.Task.ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// 启动后自动读取系统「音乐」文件夹（<see cref="Environment.SpecialFolder.MyMusic"/>，通常是
+        /// <c>C:\Users\&lt;用户&gt;\Music</c>）：递归找出其中的音频文件补进本地库。
+        /// 已经在库里的（同一路径）和用户删过的（<see cref="localRemovedPaths"/>）都跳过，
+        /// 所以重复启动只会导入新增的文件。歌名不做任何过滤——用户自己磁盘上的文件照单全收。
+        /// </summary>
+        private async Task importUserMusicFolderAsync()
+        {
+            string folder = Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);
+
+            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
+                return;
+
+            // 本地库在更新线程上，先在更新线程取一份已有路径的快照，避免后台线程读 BindableList。
+            HashSet<string> known = LocalTracks
+                                    .Where(track => track.LocalPath is not null)
+                                    .Select(track => track.LocalPath!)
+                                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            List<string> files;
+
+            try
+            {
+                files = await Task.Run(() =>
+                    Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
+                             .Where(LocalImporter.IsSupportedAudioFile)
+                             .Where(path => !known.Contains(path))
+                             .ToList()).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                AppLog.Player.Add($"自动读取音乐文件夹失败：{e.Message}", LogLevel.Error, e);
+                return;
+            }
+
+            if (files.Count == 0)
+                return;
+
+            AppLog.Player.Add($"自动读取音乐文件夹：{folder}，发现 {files.Count} 个新文件", LogLevel.Important);
+
+            try
+            {
+                int added = await ImportLocalAsync(files, fromMusicFolder: true).ConfigureAwait(false);
+
+                if (added > 0)
+                {
+                    AppLog.Player.Add($"音乐文件夹自动导入 {added} 首", LogLevel.Important);
+
+                    Schedule(() => notifications?.Post(new SimpleNotification
+                    {
+                        Text = $"已从音乐文件夹导入 {added} 首歌",
+                    }));
+                }
+            }
+            catch (Exception e)
+            {
+                AppLog.Player.Add($"音乐文件夹自动导入失败：{e.Message}", LogLevel.Error, e);
+            }
+        }
+
         private async Task playCurrentAsync()
         {
             // 本次加载请求的序号；加载失败时用它判断是否还有更新的请求在跑（有的话由它收尾）。
@@ -2733,7 +3015,8 @@ namespace OsuPlayer.Game.Music
                 song = song with { Timing = editedTiming };
 
             // 点歌拦截：歌名命中敏感词时不发起任何网络请求，也不打断当前正在播放的曲目，只提示。
-            if (ContainsBlockedKeyword(song.Name))
+            // 本地曲目例外：那是用户磁盘上自己的文件，名字里有什么都不该拦着不让放。
+            if (!song.IsLocal && ContainsBlockedKeyword(song.Name))
             {
                 shuffleSelector.NoteFailed(playingIndex);
                 blockPlayback(song, serial);
@@ -2796,7 +3079,13 @@ namespace OsuPlayer.Game.Music
             Track? track;
             try
             {
-                track = await Task.Run(() => song.IsLocal ? localTrackStore.Get(url) : trackStore.Get(url)).ConfigureAwait(false);
+                // 本地曲目用专用线程解码，不排线程池：启动 / 打开长列表时，几百个封面（框架用
+                // Task.Run + 阻塞同步下载）与节拍分析会把线程池占满，本地文件解码一旦排在队尾，
+                // 表现就是「明明是磁盘上的歌，点下去要等十几秒才响」。
+                track = song.IsLocal
+                    ? await Task.Factory.StartNew(() => localTrackStore.Get(url), CancellationToken.None,
+                        TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false)
+                    : await Task.Run(() => trackStore.Get(url)).ConfigureAwait(false);
             }
             catch (Exception e)
             {
@@ -3804,6 +4093,9 @@ namespace OsuPlayer.Game.Music
                 lyricOverrides[current.Hash] = text;
                 queueStateSave();
 
+                // 顺带把这份在线结果的歌名 / 歌手 / 封面套到当前曲目上。
+                applyMetadataSource(current.Hash, source);
+
                 Schedule(() =>
                 {
                     if (CurrentSong.Value?.Hash != current.Hash)
@@ -3813,10 +4105,10 @@ namespace OsuPlayer.Game.Music
                     Lyrics.AddRange(lines);
                 });
 
-                AppLog.Player.Add($"在线歌词已套用：《{source.Name}》→ {describe(current)}，{lines.Count} 行",
+                AppLog.Player.Add($"在线歌词已套用：《{source.Name}》→ {describe(current)}，{lines.Count} 行（歌名/歌手/封面已同步）",
                     LogLevel.Important);
 
-                return $"已套用《{source.Name}》的歌词（{lines.Count} 行）";
+                return $"已套用《{source.Name}》的歌词（{lines.Count} 行），歌名、歌手与封面已同步";
             }
             catch (Exception e)
             {
@@ -3827,7 +4119,18 @@ namespace OsuPlayer.Game.Music
 
         private void addHistory(SongInfo song)
         {
-            History.Remove(song);
+            // 按「曲目身份」（hash / 本地路径）去重，而不是按 SongInfo 的整条值相等：
+            // 同一首歌在不同来源（搜索 / FM / 歌单）拿到的封面地址、费用、文件 ID 可能不同，
+            // record 的值相等判定会认为它们是不同的歌，于是历史里堆出一串同名条目。
+            // 去重要删掉所有同身份的旧条目，再把这次的最新元数据插到最前面。
+            string key = KeyOf(song);
+
+            for (int i = History.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(KeyOf(History[i]), key, StringComparison.OrdinalIgnoreCase))
+                    History.RemoveAt(i);
+            }
+
             History.Insert(0, song);
 
             // 迭代裁剪：先算清要丢掉几条，再逐条删除；不是递归，条数再大也不会加深调用栈。
@@ -3851,6 +4154,10 @@ namespace OsuPlayer.Game.Music
             {
                 if (!keys.Contains(KeyOf(LocalTracks[i])))
                     continue;
+
+                // 记下来源文件：自动读取「音乐」文件夹时跳过它，否则下次启动又会被扫回来。
+                if (LocalTracks[i].LocalPath is { } path)
+                    localRemovedPaths.Add(path);
 
                 LocalTracks.RemoveAt(i);
                 removed++;
